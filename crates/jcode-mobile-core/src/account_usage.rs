@@ -362,11 +362,15 @@ fn context_line(
 ) -> Option<String> {
     let context = match (used, budget) {
         (Some(used), Some(budget)) if budget > 0 => {
-            let pct = (u128::from(used) * 100 / u128::from(budget)).to_string();
-            format!("Context {} of {} tokens ({pct}%)", compact_tokens(used), compact_tokens(budget))
+            let pct = u128::from(used) * 100 / u128::from(budget);
+            format!(
+                "Context {} of {} tokens ({pct}%)",
+                compact_tokens(used),
+                compact_tokens(budget)
+            )
         }
+        (Some(used), _) => format!("Context {} tokens", compact_tokens(used)),
         (None, Some(budget)) => format!("Context window {}", compact_tokens(budget)),
-        (Some(used), None) => format!("Context {} tokens", compact_tokens(used)),
         (None, None) => String::new(),
     };
     let mut parts: Vec<String> = Vec::new();
