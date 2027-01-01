@@ -4965,7 +4965,8 @@ mod tests {
             message: "Account router\nanthropic a** 5h 80% left".into(),
             data: serde_json::json!({"anthropic": [{"five_hour_ratio": 0.2}]}),
         });
-        assert!(s.notices.iter().any(|n| n.message.contains("80% left")));
+        let report = s.notices.iter().find(|n| n.message.contains("80% left")).unwrap();
+        assert!(report.expanded, "an asked-for report opens with its body visible");
         assert!(!s.usage_notice_wanted);
         ev(&mut s, E::RuntimeCommandResult {
             session_id: sid(),

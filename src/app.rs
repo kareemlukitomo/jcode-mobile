@@ -47,6 +47,7 @@ mod connection_feedback;
 #[cfg(test)]
 mod coverage_inventory;
 mod default_dir;
+mod bottom_bar;
 mod composer_commands;
 mod effort;
 mod model_sheet;

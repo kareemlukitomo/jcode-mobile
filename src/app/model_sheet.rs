@@ -91,7 +91,14 @@ fn detail_of(route: &ModelRouteInfo) -> String {
     if !route.available && !reason.is_empty() {
         return reason.to_string();
     }
-    [method_label(route), if route.available { "" } else { reason }]
+    // A pinned account reads `subscription · work`: the login type, then the
+    // account name the route carries after its first `@`.
+    let account = route
+        .api_method
+        .split_once('@')
+        .map(|(_, label)| label.trim())
+        .filter(|label| !label.is_empty() && !label.contains([':', '@']));
+    [method_label(route), account.unwrap_or("")]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
