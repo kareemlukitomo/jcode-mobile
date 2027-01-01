@@ -20,9 +20,10 @@ The token is never logged and never placed in a URL. It travels only in the `Aut
 | --- | --- |
 | `GET /health` | Report JCode gateway status as JSON, with `status: ok` and `working_dir`. |
 | `POST /pair` | Accept `{device_id, device_name, code}` and return JSON with `token` and `working_dir`. Refuse a wrong or used code with a JSON `error` or `message`. |
+| `GET /dirs?path=<absolute>` | Optional folder check with the same bearer token. Return `path`, `exists`, `is_dir`, `parent`, `entries` (subfolder names) and `truncated`. A missing or non-folder path is 200 with `exists` or `is_dir` false. 400 for a relative path, 401 for a revoked token, 404 when the gateway has no such check. |
 | `WSS /api` | Require `Authorization: Bearer <token>`. Answer 401 for an unknown or revoked token before the upgrade, and 404 when the server has no `/api`. Carry one harness API JSON frame per WebSocket text message in both directions, without a newline. The first client frame is `hello`. Send pings every 20 seconds. Disconnect a revoked device. |
 
-The client sends `hello`, then the standard harness requests: session list, create or attach, history, message, cancel, model and effort, todos, attachments. A folder that the server rejects returns the server's own error text in the banner.
+The client sends `hello`, then the standard harness requests: session list, create or attach, history, message, cancel, model and effort, todos, attachments. The composer folder picker asks `/dirs` first and rejects a missing, non-folder or unreadable path with the server's own text. When `/dirs` answers 404 the app skips the check and the folder is validated by the session create reply, whose error text appears in the banner.
 
 ## What self-hosted mode hides
 

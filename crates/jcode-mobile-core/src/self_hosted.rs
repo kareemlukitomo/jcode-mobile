@@ -285,8 +285,6 @@ fn pair_with(origin: &str, code: &str, allow_plaintext: bool) -> Result<Server, 
     })
 }
 
-// MARK: Pairing storage
-
 // MARK: Folder check
 
 /// Answer to `GET /dirs`: the subfolders of one absolute server folder.
@@ -398,6 +396,8 @@ fn check_folder_with(server: &Server, path: &str, allow_plaintext: bool) -> Fold
         _ => FolderCheck::Failed(format!("{host} answered /dirs with HTTP {status}.")),
     }
 }
+
+// MARK: Pairing storage
 
 /// Android's application installs a Keystore-backed store before loading a
 /// pairing. Implementations must encrypt at rest and must never log the bytes.
