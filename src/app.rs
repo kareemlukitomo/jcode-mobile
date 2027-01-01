@@ -47,6 +47,7 @@ mod connection_feedback;
 #[cfg(test)]
 mod coverage_inventory;
 mod default_dir;
+mod effort;
 mod self_hosted;
 mod git_info;
 mod github_settings;
@@ -4463,6 +4464,7 @@ impl MobileApp {
                             .child(div().w(px(36.)).h(px(5.)).rounded_full().bg(t.text_muted)),
                     )
                     .child(label("Model", t.text_strong, 16.).px(px(16.)).pt(px(8.)))
+                    .child(self.render_effort_row(t, cx))
                     .child(
                         div()
                             .id("picker-list")
@@ -4477,7 +4479,8 @@ impl MobileApp {
                                 {
                                     issue.spoken()
                                 } else if matches!(self.session.phase, ConnectionPhase::Failed { .. }) {
-                                    "Cloud connection failed. Reconnect to load models.".to_owned()
+                                    format!("{} connection failed. Reconnect to load models.",
+                                        if self.self_hosted() { "Server" } else { "Cloud" })
                                 } else if connection_feedback::slow_wait(("models-wait", self.session.connection_epoch), window, cx) {
                                     "Models are slow to load. Check your connection.".to_owned()
                                 } else {

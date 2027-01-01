@@ -655,7 +655,7 @@ impl MobileApp {
                             } else if refreshing
                                 && matches!(self.session.phase, ConnectionPhase::Failed { .. })
                             {
-                                if self.is_local_chat() { "Computer sync failed" } else { "Cloud connection failed" }
+                                if self.is_local_chat() { "Computer sync failed" } else if self.self_hosted() { "Server connection failed" } else { "Cloud connection failed" }
                             } else if refreshing {
                                 "Reconnecting…"
                             } else if armed {
