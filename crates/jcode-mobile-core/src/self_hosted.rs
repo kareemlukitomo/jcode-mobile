@@ -780,7 +780,6 @@ fn connect_inner(
                 if ready_tx.send(Ok(())).is_err() {
                     return;
                 }
-                use futures::{SinkExt, StreamExt};
                 let (mut sink, mut stream) = ws.split();
                 // A dead socket accepts writes into the kernel buffer without
                 // an error. Only a ping that goes unanswered proves it is dead.

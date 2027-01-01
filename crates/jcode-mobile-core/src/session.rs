@@ -1428,11 +1428,12 @@ impl SessionState {
             LocalIntent::UserSentMessage(text) => {
                 self.turn_finished_at_ms = None;
                 let e = self.entry(Role::User, text);
+                let entry = e.id;
                 self.local_turn = LocalTurn {
                     started: Some(Instant::now()),
                     started_at_ms: Some(crate::timing::now_ms()),
-                    prompt_id: Alert::apple_fallback().then_some(e.id),
-                    outgoing: self.direct_unconfirmed.is_some().then_some(e.id),
+                    prompt_id: Alert::apple_fallback().then_some(entry),
+                    outgoing: self.direct_unconfirmed.is_some().then_some(entry),
                     ..Default::default()
                 };
                 self.server_phase = None;
@@ -1440,7 +1441,7 @@ impl SessionState {
                 self.transcript.push(e);
                 self.is_processing = true;
                 self.error_banner = None;
-                self.begin_send(e.id);
+                self.begin_send(entry);
             }
             LocalIntent::UserQueuedInterrupt(text) => {
                 let mut e = self.entry(Role::User, text.clone());
