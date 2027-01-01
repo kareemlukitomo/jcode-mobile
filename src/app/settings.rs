@@ -107,8 +107,7 @@ impl MobileApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.blur(cx);
                         window.dismiss_virtual_keyboard();
-                        this.feel_back();
-                        cx.notify();
+                        this.close_settings(cx);
                     })),
             )
             .child(div().flex_1().flex().justify_center().child(label(

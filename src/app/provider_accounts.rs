@@ -72,6 +72,27 @@ fn coverage(accounts: &[AccountUsageRow], now: u64) -> (usize, usize) {
 
 /// Select a route only when its identity is unambiguous. An internal OAuth
 /// label is stronger than a masked email, which can collide even on one host.
+/// Account limits for the bottom bar. A self-hosted session has no Cloud
+/// account, so it reads the usage report that arrived for its own session.
+pub(super) fn session_limits(session: &SessionState, now: u64) -> Vec<(String, u8)> {
+    if session.phase != ConnectionPhase::Connected || session.account_usage.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = matching_routes(session, &session.account_usage);
+    let Some(row) = matches.next().map(|index| &session.account_usage[index]) else {
+        return Vec::new();
+    };
+    // Two logins that fit the session cannot identify the serving one.
+    if matches.next().is_some() || row.error.is_some() {
+        return Vec::new();
+    }
+    row.windows
+        .iter()
+        .filter(|w| w.resets_at_ms.is_none_or(|at| at > now))
+        .map(|w| (w.label.clone(), 100u8.saturating_sub(w.left_pct)))
+        .collect()
+}
+
 fn matching_routes<'a>(
     session: &'a SessionState,
     accounts: &'a [AccountUsageRow],

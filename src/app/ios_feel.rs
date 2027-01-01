@@ -158,7 +158,14 @@ impl MobileApp {
         if self.focused_text_input(window, cx).is_some() || self.keyboard_up {
             window.blur(cx);
             window.dismiss_virtual_keyboard();
-        } else if self.feel.selection.take().is_some() || self.feel.rename.take().is_some() {
+            if self.keyboard_up {
+                // A drawn keyboard is the surface this press closes. Without
+                // one, the screen or sheet behind the field still closes.
+                cx.notify();
+                return true;
+            }
+        }
+        if self.feel.selection.take().is_some() || self.feel.rename.take().is_some() {
             window.blur(cx);
         } else if self.synced.shortcut_sheet.take().is_some() {
             window.blur(cx);
@@ -178,8 +185,12 @@ impl MobileApp {
             self.model_picker = false;
         } else if self.drawer_open {
             self.close_drawer(cx);
+        } else if self.pairing.is_some() {
+            // The pairing form is a surface over sign-in, not the app root.
+            self.cancel_qr_pick();
+            self.pairing = None;
         } else if self.screen == Screen::Settings {
-            self.feel_back();
+            self.close_settings(cx);
         } else if self.screen == Screen::Chat && self.doom_scrolling() {
             self.set_doom_scroll(false, cx);
         } else if self.browser_login.is_some() {
@@ -593,9 +604,17 @@ impl MobileApp {
         self.feel.g.begin_dismiss_sheet();
     }
 
-    /// Animated pop from Settings ("‹ back").
-    pub(super) fn feel_back(&mut self) {
-        self.feel.g.begin_back();
+    /// Leave Settings for good. The slide is decoration: the screen changes at
+    /// once so back never waits on an animation to navigate.
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.feel.g.cancel();
+        self.set_settings_section(None);
+        self.screen = if self.signed_in() {
+            Screen::Chat
+        } else {
+            Screen::SignIn
+        };
+        cx.notify();
     }
 
     /// The pull indicator owns connection feedback until it has settled away.

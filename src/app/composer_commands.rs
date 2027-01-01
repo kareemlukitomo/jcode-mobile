@@ -104,7 +104,12 @@ impl MobileApp {
                 self.send(|id| Request::AccountUsage { id });
                 SlashOutcome::Ran
             }
-            "context" => self.runtime_command(RuntimeCommand::Context),
+            "context" => {
+                // The device answers at once from its last measurement. The
+                // server's counts replace the same notice when they arrive.
+                self.session.begin_context_report();
+                self.runtime_command(RuntimeCommand::Context)
+            }
             "skills" => self.runtime_command(RuntimeCommand::Skills),
             "memory" => self.runtime_command(RuntimeCommand::Memory),
             "help" => SlashOutcome::Fill("/".into()),

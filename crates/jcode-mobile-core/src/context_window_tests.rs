@@ -99,3 +99,72 @@ fn context_never_crosses_sessions_routes_or_compactions() {
     assert_eq!(session.context_window, ContextWindow::default());
     assert!(session.account_label.is_none() && session.provider_name.is_none());
 }
+
+#[test]
+fn the_measured_context_use_returns_after_a_restart_only_with_the_same_prompts() {
+    let mut live = SessionState::default();
+    live.session_id = Some("s".into());
+    live.apply(route("anthropic", "model"));
+    live.apply_intent(LocalIntent::UserSentMessage("first".into()));
+    live.apply(tokens("s"));
+    let used = live.context_window.used.unwrap();
+    let sample = live.context_sample.expect("a turn measured the prompt");
+    assert_eq!(sample.used, used);
+    assert_eq!(sample.budget, Some(32_000));
+    assert_eq!(sample.prompts, 1);
+
+    // A fresh state for the same session: nothing is known until history says
+    // the same prompt count, and then the stored value returns.
+    let mut restored = SessionState::default();
+    restored.session_id = Some("s".into());
+    restored.context_sample = Some(sample);
+    restored.apply(event(json!({"ev":"attached", "session":{"session_id":"s", "status":"idle"}})));
+    restored.apply(event(json!({
+        "ev":"history", "session_id":"s", "messages":[{"role":"user", "content":"first"}]
+    })));
+    assert_eq!(restored.context_window.used, Some(used));
+    assert_eq!(restored.context_window.budget, Some(32_000));
+
+    // One more prompt means the stored measurement is stale: hide it until the
+    // next turn measures again.
+    let mut stale = SessionState::default();
+    stale.session_id = Some("s".into());
+    stale.context_sample = Some(sample);
+    stale.apply(event(json!({"ev":"attached", "session":{"session_id":"s", "status":"idle"}})));
+    stale.apply(event(json!({
+        "ev":"history", "session_id":"s",
+        "messages":[{"role":"user", "content":"first"}, {"role":"user", "content":"second"}]
+    })));
+    assert_eq!(stale.context_window, ContextWindow::default());
+    // A compaction drops the measurement for good.
+    live.apply(event(json!({"ev":"compacted", "session_id":"s", "message":"done"})));
+    assert!(live.context_sample.is_none());
+}
+
+#[test]
+fn the_context_command_answers_at_once_and_gains_the_counts_later() {
+    let mut session = SessionState::default();
+    session.session_id = Some("s".into());
+    session.apply(route("anthropic", "model"));
+    session.apply_intent(LocalIntent::UserSentMessage("first".into()));
+    session.apply(tokens("s"));
+    session.notices.clear();
+    session.begin_context_report();
+    let id = session.context_report.expect("the report waits for the counts");
+    let notice = session.notices.iter().find(|n| n.id == id).unwrap();
+    assert!(notice.message.starts_with("Context 15k of 32k used ("), "{}", notice.message);
+    session.apply(event(json!({
+        "ev":"runtime_command_result", "session_id":"s", "command":"context",
+        "message":"{ huge snapshot }",
+        "data":{
+            "context_window":32000,
+            "effective_tools":[{"name":"bash"},{"name":"read"}],
+            "messages":[{"role":"user"},{"role":"assistant"}]
+        }
+    })));
+    let notices: Vec<&str> = session.notices.iter().map(|n| n.message.as_str()).collect();
+    assert_eq!(notices.len(), 1, "the counts replace the same notice: {notices:?}");
+    assert!(notices[0].ends_with(" · 2 tools · 2 messages"), "{}", notices[0]);
+    assert!(notices[0].contains("used"));
+    assert!(session.context_report.is_none());
+}

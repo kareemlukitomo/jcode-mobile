@@ -105,6 +105,17 @@ fn detail_of(route: &ModelRouteInfo) -> String {
         .join(" · ")
 }
 
+/// True when the route logs in the way the session says it does.
+fn method_fits(route: &ModelRouteInfo, auth: Option<&str>) -> bool {
+    let Some(auth) = auth.map(str::trim).filter(|a| !a.is_empty()) else { return false };
+    let api_key = auth.eq_ignore_ascii_case("api_key") || auth.eq_ignore_ascii_case("api-key");
+    match method_label(route) {
+        "API key" => api_key,
+        "subscription" => auth.eq_ignore_ascii_case("oauth"),
+        _ => false,
+    }
+}
+
 fn route_row(id: (&'static str, usize), route: &ModelRouteInfo, selected: bool) -> Row {
     Row {
         id,
@@ -121,6 +132,7 @@ pub(super) fn build(
     available_models: &[String],
     current_model: &str,
     current_provider: &str,
+    auth_method: Option<&str>,
     recent: &[String],
     filter: &str,
     show_unavailable: bool,
@@ -154,6 +166,12 @@ pub(super) fn build(
             && r.model == current_model
             && (!named_provider || same_provider(&r.provider, current_provider))
     };
+    // One model can be listed on several credentials. The session's own login
+    // type wins, and a route the server can serve wins over one it cannot.
+    let score = |index: usize| {
+        let route = &routes[index];
+        (method_fits(route, auth_method) as u8, route.available as u8)
+    };
     let matches_filter = |r: &ModelRouteInfo| {
         filter.is_empty()
             || r.model.to_lowercase().contains(&filter)
@@ -163,7 +181,15 @@ pub(super) fn build(
     let mut sections: Vec<Section> = Vec::new();
     let mut shown: Vec<usize> = Vec::new();
 
-    let current = routes.iter().position(|r| is_current(r)).filter(|&i| matches_filter(&routes[i]));
+    let mut current: Option<usize> = None;
+    for (index, route) in routes.iter().enumerate() {
+        if !is_current(route) || !matches_filter(route) {
+            continue;
+        }
+        if current.is_none_or(|best| score(index) > score(best)) {
+            current = Some(index);
+        }
+    }
     if let Some(index) = current {
         shown.push(index);
         sections.push(Section {
@@ -176,10 +202,16 @@ pub(super) fn build(
         if recent_rows.len() >= RECENT_LIMIT {
             break;
         }
+        // A recent route the server cannot serve now stays out of the sheet.
         let Some((index, route)) = routes
             .iter()
             .enumerate()
-            .find(|(i, r)| !shown.contains(i) && route_spec(r) == *spec && matches_filter(r))
+            .find(|(i, r)| {
+                !shown.contains(i)
+                    && r.available
+                    && route_spec(r) == *spec
+                    && matches_filter(r)
+            })
         else {
             continue;
         };
@@ -260,7 +292,7 @@ mod tests {
 
     #[test]
     fn sheet_rows_show_model_names_and_mark_the_current_route() {
-        let sheet = build(&routes(), &[], "claude-opus-5-6", "Claude", &[], "", false);
+        let sheet = build(&routes(), &[], "claude-opus-5-6", "Claude", None, &[], "", false);
         let titles: Vec<&str> = sheet.sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["Current", "Claude", "OpenCode Go", "DeepSeek"]);
         let current = &sheet.sections[0].rows[0];
@@ -279,12 +311,12 @@ mod tests {
 
     #[test]
     fn sheet_filter_and_unavailable_toggle_reveal_the_rest() {
-        let filtered = build(&routes(), &[], "claude-opus-5-6", "Claude", &[], "deep", false);
+        let filtered = build(&routes(), &[], "claude-opus-5-6", "Claude", None, &[], "deep", false);
         let titles: Vec<&str> = filtered.sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["DeepSeek"]);
         assert_eq!(filtered.hidden, 0);
 
-        let open = build(&routes(), &[], "claude-opus-5-6", "Claude", &[], "", true);
+        let open = build(&routes(), &[], "claude-opus-5-6", "Claude", None, &[], "", true);
         let titles: Vec<&str> = open.sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["Current", "Claude", "OpenCode Go", "DeepSeek", "OpenAI"]);
         let openai = &open.sections[4].rows[0];
@@ -297,7 +329,7 @@ mod tests {
     #[test]
     fn sheet_recent_routes_follow_the_current_route() {
         let recent = ["openai-oauth:glm-5".to_string(), "openai-api:deepseek-v4".to_string()];
-        let sheet = build(&routes(), &[], "claude-opus-5-6", "Claude", &recent, "", false);
+        let sheet = build(&routes(), &[], "claude-opus-5-6", "Claude", None, &recent, "", false);
         let titles: Vec<&str> = sheet.sections.iter().map(|s| s.title.as_str()).collect();
         // A provider whose only route is already listed gets no section of its own.
         assert_eq!(titles, ["Current", "Recent", "Claude"]);
@@ -315,9 +347,39 @@ mod tests {
     }
 
     #[test]
+    fn the_current_route_prefers_the_login_type_and_a_usable_route() {
+        let routes: Vec<ModelRouteInfo> = serde_json::from_value(serde_json::json!([
+            {"model":"claude-haiku-5","provider":"Anthropic","api_method":"claude-api","available":false,"detail":"no API key"},
+            {"model":"claude-haiku-5","provider":"Anthropic","api_method":"claude-oauth","available":true,"detail":""},
+            {"model":"claude-opus-5-6","provider":"Anthropic","api_method":"claude-oauth","available":true,"detail":""}
+        ]))
+        .unwrap();
+        let sheet = build(&routes, &[], "claude-haiku-5", "Claude", Some("oauth"), &[], "", false);
+        let current = &sheet.sections[0].rows[0];
+        assert_eq!(sheet.sections[0].title, "Current");
+        assert_eq!(current.title, "Haiku 5");
+        assert_eq!(current.detail, "subscription", "the subscription route is marked, not the API key one");
+        assert!(current.selected && current.available);
+        assert_eq!(current.spec.as_deref(), Some("claude-oauth:claude-haiku-5"));
+        // The API key route for the same model cannot run, so it waits behind
+        // the toggle instead of sitting in the section.
+        let claude: Vec<&str> = sheet.sections[1].rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(claude, ["Opus 5.6"]);
+        assert_eq!(sheet.hidden, 1);
+    }
+
+    #[test]
+    fn an_unusable_recent_route_stays_out_of_the_sheet() {
+        let recent = ["openai-api:gpt-5.1-codex".to_string()];
+        let sheet = build(&routes(), &[], "claude-opus-5-6", "Claude", None, &recent, "", false);
+        assert!(sheet.sections.iter().all(|s| s.title != "Recent"));
+        assert_eq!(sheet.hidden, 1);
+    }
+
+    #[test]
     fn bare_model_names_still_appear() {
         let models = vec!["claude-opus-5-6".to_string(), "gpt-5.1".to_string()];
-        let sheet = build(&[], &models, "gpt-5.1", "", &[], "", false);
+        let sheet = build(&[], &models, "gpt-5.1", "", None, &[], "", false);
         assert_eq!(sheet.sections.len(), 1);
         let rows: Vec<&str> = sheet.sections[0].rows.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(rows, ["Opus 5.6", "GPT-5.1"]);

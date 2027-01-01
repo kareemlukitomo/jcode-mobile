@@ -91,8 +91,33 @@ pub fn handle_urls(urls: Vec<String>) {
                     if pending.len() < 32 { pending.push(link); }
                 }
             }
-            None => log::warn!("deep link: ignored {url}"),
+            None => log::warn!("deep link: ignored {}", link_target(&url)),
         }
+    }
+}
+
+/// A log keeps the scheme and host only. A malformed pair link still holds a
+/// one-time code in its path or query, so neither may be printed.
+fn link_target(url: &str) -> String {
+    let base = url.split(['?', '#']).next().unwrap_or("");
+    let Some((scheme, rest)) = base.split_once("://") else {
+        return "malformed".into();
+    };
+    let plain = !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !plain {
+        return "malformed".into();
+    }
+    let host = rest.split('/').next().unwrap_or("");
+    // Drop any credentials before the host, and any port after it.
+    let host = host.rsplit('@').next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    if host.is_empty() {
+        format!("{scheme}://")
+    } else {
+        format!("{scheme}://{host}")
     }
 }
 
@@ -469,6 +494,15 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ignored_link_logs_only_its_scheme_and_host() {
+        assert_eq!(link_target("jcode://pair?code=abc123"), "jcode://pair");
+        assert_eq!(link_target("https://user:secret@example.org/pair?code=abc123"), "https://example.org");
+        assert_eq!(link_target("jcode://example.org:8443/x#code=abc"), "jcode://example.org");
+        assert_eq!(link_target("not a url with code=abc"), "malformed");
+        assert_eq!(link_target("jcode://"), "jcode://");
+    }
 
     #[test]
     fn live_failed_content_retries_without_new_events_and_success_is_deduplicated() {

@@ -16,12 +16,8 @@ const EFFORTS: [(&str, &str, &str); 6] = [
 impl MobileApp {
     /// Claude has no `minimal` effort: the server rejects it.
     fn claude_route(&self) -> bool {
-        self.session
-            .provider_name
-            .as_deref()
-            .into_iter()
-            .chain(self.session.serving_route.as_ref().and_then(|r| r.provider))
-            .any(|name| crate::labels::pretty_provider(name) == "Anthropic")
+        super::composer_context::resolved_provider(&self.session)
+            .is_some_and(|name| crate::labels::pretty_provider(name) == "Anthropic")
     }
 
     /// Whether the attached provider accepts this effort value.

@@ -32,6 +32,29 @@ pub struct Prefs {
     /// offers the first four.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_models: Vec<String>,
+    /// Last measured context use per session, newest first. The server sends
+    /// none on attach, so a restart reads the value it measured itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_samples: Vec<ContextSampleEntry>,
+}
+
+/// Prompt tokens of one measured turn, its budget and how many prompts the
+/// session held then. A different prompt count means the value is stale.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextSample {
+    #[serde(default)]
+    pub used: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
+    #[serde(default)]
+    pub prompts: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextSampleEntry {
+    pub session: String,
+    #[serde(flatten)]
+    pub sample: ContextSample,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -48,9 +71,13 @@ impl Default for Prefs {
             wearables: false,
             disable_bluetooth_mic: true,
             recent_models: Vec::new(),
+            context_samples: Vec::new(),
         }
     }
 }
+
+/// Remembered sessions. A phone keeps a handful, not a history.
+const CONTEXT_SAMPLES: usize = 16;
 
 impl Prefs {
     /// Normalized setter: trims, drops a trailing slash (but keeps `/`), and
@@ -58,6 +85,24 @@ impl Prefs {
     pub fn set_default_dir(&mut self, dir: Option<&str>) {
         self.default_dir = dir.and_then(normalize_dir);
         self.default_dir_execution = false;
+    }
+
+    /// The context use this device measured last for a session.
+    pub fn context_sample(&self, session: &str) -> Option<ContextSample> {
+        self.context_samples
+            .iter()
+            .find(|entry| entry.session == session)
+            .map(|entry| entry.sample)
+    }
+
+    pub fn remember_context_sample(&mut self, session: &str, sample: ContextSample) {
+        self.context_samples.retain(|entry| entry.session != session);
+        self.context_samples.insert(0, ContextSampleEntry { session: session.to_string(), sample });
+        self.context_samples.truncate(CONTEXT_SAMPLES);
+    }
+
+    pub fn forget_context_sample(&mut self, session: &str) {
+        self.context_samples.retain(|entry| entry.session != session);
     }
 }
 
@@ -399,6 +444,26 @@ mod tests {
         assert_eq!(normalize_dir("src/app"), None);
         assert_eq!(normalize_dir("   "), None);
         assert_eq!(normalize_dir("/a\0b"), None);
+    }
+
+    #[test]
+    fn context_samples_keep_one_measurement_per_session() {
+        let mut prefs = Prefs::default();
+        let first = ContextSample { used: 11_761, budget: Some(1_000_000), prompts: 3 };
+        let second = ContextSample { used: 42_000, budget: Some(1_000_000), prompts: 4 };
+        prefs.remember_context_sample("a", first);
+        prefs.remember_context_sample("b", second);
+        assert_eq!(prefs.context_sample("a"), Some(first));
+        prefs.remember_context_sample("a", second);
+        assert_eq!(prefs.context_sample("a"), Some(second));
+        assert_eq!(prefs.context_samples.len(), 2, "one entry per session");
+        assert_eq!(prefs.context_samples[0].session, "a", "newest first");
+        prefs.forget_context_sample("a");
+        assert_eq!(prefs.context_sample("a"), None);
+        assert_eq!(prefs.context_sample("b"), Some(second));
+        // The stored shape survives a round trip through the file format.
+        let text = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<Prefs>(&text).unwrap(), prefs);
     }
 
     #[test]

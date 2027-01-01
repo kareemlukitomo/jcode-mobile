@@ -1001,6 +1001,10 @@ pub struct SessionState {
     pub account_usage_wanted: bool,
     /// Set by a typed `/usage`. The next usage reply also becomes a notice.
     pub usage_notice_wanted: bool,
+    /// Last context use this device measured, kept for the next start.
+    pub context_sample: Option<crate::prefs::ContextSample>,
+    /// The `/context` notice waiting for the server's tool and message counts.
+    context_report: Option<u64>,
     pub notices: Vec<Notice>,
     pub pending_interrupts: Vec<String>,
     /// Optimistic entry ID to transport receipt. Repeated prompts are distinct.
@@ -1091,6 +1095,8 @@ impl Default for SessionState {
             account_usage_received: None,
             account_usage_wanted: false,
             usage_notice_wanted: false,
+            context_sample: None,
+            context_report: None,
             notices: vec![],
             pending_interrupts: vec![],
             interrupt_receipts: HashMap::new(),
@@ -1437,6 +1443,18 @@ impl SessionState {
         self.notices.push(Notice { id, kind, message: message.into(), expanded: true });
     }
 
+    /// `/context` answers at once with the used share this device measured.
+    /// The server's tool and message counts replace the same notice later.
+    pub fn begin_context_report(&mut self) {
+        self.context_report = None;
+        let Some(text) = crate::account_usage::context_used_text(self.context_window) else {
+            return;
+        };
+        let id = self.fresh_id();
+        self.notices.push(Notice { id, kind: NoticeKind::Info, message: text, expanded: false });
+        self.context_report = Some(id);
+    }
+
     pub fn apply_intent(&mut self, intent: LocalIntent) {
         match intent {
             LocalIntent::UserSentMessage(text) => {
@@ -1482,6 +1500,7 @@ impl SessionState {
                 self.serving_route = None;
                 if let Some(rows) = &mut self.execution_environments { rows.clear(); }
                 self.context_window = ContextWindow::default();
+                self.context_sample = None;
                 self.turn_finished_at_ms = None;
                 self.clear_transcript();
                 self.hidden_user_prompts = Some(0);
@@ -1727,6 +1746,7 @@ impl SessionState {
         self.execution_environments = None;
         self.clear_transcript();
         self.context_window = ContextWindow::default();
+        self.context_sample = None;
         self.provider_name = None;
         self.model_name = None;
         self.reasoning_effort = None;
@@ -1753,12 +1773,18 @@ impl SessionState {
         let email = account_masked_email.filter(|_| auth_method.as_deref() != Some("api_key"));
         let changed_model = (provider.is_some() && provider != self.provider_name)
             || (model.is_some() && model != self.model_name);
+        let known_model = self.model_name.is_some();
         if changed_model
             || auth_method != self.auth_method
             || account_label != self.account_label
             || email != self.account_masked_email
         {
             self.context_window = ContextWindow::default();
+            if changed_model && known_model {
+                // Another model measures another prompt. The first report on a
+                // restored session only says which model the session uses.
+                self.context_sample = None;
+            }
             // Direct Cloud serializes its own display snapshots with the
             // stream. A persistent daemon's push supersedes its previous poll.
             if self.direct_unconfirmed.is_none() {
@@ -1820,6 +1846,7 @@ impl SessionState {
                 self.account_usage_received = None;
                 self.account_usage.clear();
                 self.context_window = ContextWindow::default();
+                self.restore_context_window();
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     if self.session_id.is_some() {
@@ -1983,6 +2010,13 @@ impl SessionState {
                     used: (used > 0).then_some(used),
                     budget: effective_budget.filter(|&n| n > 0),
                 };
+                if used > 0 {
+                    self.context_sample = Some(crate::prefs::ContextSample {
+                        used,
+                        budget: effective_budget.filter(|&n| n > 0).map(|n| n as u64),
+                        prompts: self.prompt_count(),
+                    });
+                }
             }
             ContextCapChanged { session_id, effective_budget, .. }
                 if self.session_id.as_ref() == Some(&session_id) => {
@@ -2110,7 +2144,9 @@ impl SessionState {
                 }
             }
             // `/context` measures the next request on the server and answers
-            // with the full snapshot. Show the counts, never the raw dump.
+            // with the full snapshot. The used share comes from this device's
+            // last measurement, the server adds the counts, and the raw dump
+            // never reaches the transcript.
             RuntimeCommandResult {
                 command: jcode_sdk::RuntimeCommand::Context,
                 session_id,
@@ -2118,10 +2154,30 @@ impl SessionState {
                 message,
                 ..
             } if self.session_id.as_deref() == Some(session_id.as_str()) => {
-                let summary = crate::account_usage::context_summary(&data)
-                    .or_else(|| crate::account_usage::context_summary_from_window(self.context_window))
-                    .unwrap_or(message);
-                self.notice(NoticeKind::Info, summary);
+                let counts = crate::account_usage::context_counts(&data);
+                let used = crate::account_usage::context_used_text(self.context_window);
+                let text = match (&used, &counts) {
+                    (Some(used), Some(counts)) => Some(format!("{used} · {counts}")),
+                    (Some(used), None) => Some(used.clone()),
+                    (None, Some(counts)) => Some(counts.clone()),
+                    (None, None) => None,
+                };
+                match (self.context_report.take(), text) {
+                    // The answer the device gave at once gains the counts.
+                    (Some(id), Some(text)) => {
+                        if let Some(notice) = self.notices.iter_mut().find(|notice| notice.id == id) {
+                            notice.message = text;
+                        } else {
+                            self.notice(NoticeKind::Info, text);
+                        }
+                    }
+                    (None, Some(text)) => self.notice(NoticeKind::Info, text),
+                    (_, None) => {
+                        if !message.trim().is_empty() {
+                            self.notice(NoticeKind::Info, message);
+                        }
+                    }
+                }
             }
             // A slash command the gateway ran for this session answers with a
             // rendered message. Info and usage have their own display.
@@ -2159,6 +2215,8 @@ impl SessionState {
             }
             Compacted { message, .. } => {
                 self.context_window.used = None;
+                // The prompt count and the measured prompt both changed.
+                self.context_sample = None;
                 self.notice(NoticeKind::Compaction, message);
             }
             SessionRenamed { session_id, display_title, .. } => {
@@ -2465,6 +2523,28 @@ impl SessionState {
         let end = self.hidden_user_prompts.unwrap_or_default() + prompt_ordinal;
         self.reconcile_prompt_echoes(end, previous_base.is_some() && self.hidden_user_prompts.is_some(),
             &previous[live_from..], &local_images);
+        self.restore_context_window();
+    }
+
+    /// The server sends no context use on attach. Reuse the value this device
+    /// measured, but only while the session holds the same prompt count.
+    fn restore_context_window(&mut self) {
+        if self.context_window != ContextWindow::default() {
+            return;
+        }
+        let Some(sample) = self.context_sample else { return };
+        if sample.used == 0 || sample.prompts != self.prompt_count() {
+            return;
+        }
+        self.context_window = ContextWindow {
+            used: Some(sample.used),
+            budget: sample.budget.filter(|&b| b > 0).map(|b| b as usize),
+        };
+    }
+
+    /// User prompts in the transcript: a restart compares the same count.
+    fn prompt_count(&self) -> usize {
+        self.transcript.iter().filter(|e| e.role == Role::User && !e.is_queued).count()
     }
 
     // A running tool can outlive arbitrarily many text/reasoning phases.

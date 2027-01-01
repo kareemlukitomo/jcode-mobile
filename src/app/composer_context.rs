@@ -36,6 +36,36 @@ fn provider_label(name: Option<&str>) -> String {
     }
 }
 
+/// The provider that owns the attached model on a self-hosted server. A
+/// reported relay name never wins over the route that names the real
+/// provider, and an unsure answer is no provider at all.
+pub(super) fn resolved_provider(session: &SessionState) -> Option<&str> {
+    if let Some(provider) = session.serving_route.as_ref().and_then(|r| r.provider) {
+        return Some(provider);
+    }
+    let reported = clean(session.provider_name.as_deref());
+    let Some(model) = clean(session.model_name.as_deref()) else { return reported };
+    let on_model: Vec<&jcode_mobile_core::jcode_sdk::ModelRouteInfo> =
+        session.routes.iter().filter(|route| route.model == model).collect();
+    if on_model.is_empty() {
+        return reported;
+    }
+    // Only a route the server can serve now describes the session.
+    let usable: Vec<&jcode_mobile_core::jcode_sdk::ModelRouteInfo> =
+        on_model.iter().copied().filter(|route| route.available).collect();
+    let owners = if usable.is_empty() { on_model } else { usable };
+    let mut distinct: Vec<&str> = Vec::new();
+    for route in owners {
+        if !distinct.iter().any(|p| model_sheet::same_provider(p, &route.provider)) {
+            distinct.push(route.provider.as_str());
+        }
+    }
+    match distinct.as_slice() {
+        [only] => Some(*only),
+        many => reported.filter(|p| many.iter().any(|owner| model_sheet::same_provider(owner, p))),
+    }
+}
+
 /// A self-hosted server reports its own provider, which can be a name this
 /// app does not know. Show a short plain word so the user can see what runs
 /// the model, and nothing when it looks like a path, address or credential.
@@ -340,12 +370,7 @@ impl MobileApp {
             facts.machine = Machine::SelfHosted;
             facts.runtime = None;
             facts.method = None;
-            let provider = session
-                .serving_route
-                .as_ref()
-                .and_then(|r| r.provider.as_deref())
-                .or(session.provider_name.as_deref());
-            facts.provider = server_provider_label(provider);
+            facts.provider = server_provider_label(resolved_provider(session));
         }
         // Even an explicit [] supersedes both the old executor and publisher
         // name. Only a nonempty activity strip takes the frame's place.
@@ -445,7 +470,8 @@ impl MobileApp {
         };
         // Usage is opportunistic. Never squeeze the destination, the model
         // picker or a dollar amount to fit a percentage.
-        let usage = if hosted || pending { None } else {
+        // A self-hosted chat shows its limits in the bottom bar instead.
+        let usage = if hosted || pending || self.self_hosted() { None } else {
             let spare = remaining - machine_width - route_width - gap;
             self.render_composer_usage(session, preview_tab, spare, t, window, cx)
         };

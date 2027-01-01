@@ -64,7 +64,7 @@ The app keeps its own heartbeat on the `/api` socket. It sends a ping every 20 s
 
 A sheet drag starts only on the sheet handle and title. The model chips below them are tap targets.
 
-The Android back key closes the most local surface first: the keyboard and command list, the sheet, a menu, the folder sheet, the drawer, then the settings screen. Android 13 and later send back through an OnBackInvokedCallback, so the app receives the gesture before the system closes it.
+The Android back key closes the most local surface first: the keyboard and command list, the sheet, a menu, the folder sheet, the Git changes sheet, the session map, the drawer, the pairing form, then the settings screen. A back press closes the settings screen at once and does not wait on a slide. A focused field without a keyboard does not swallow the press. Android 13 and later send back through an OnBackInvokedCallback, so the app receives the gesture before the system closes it.
 
 A self-hosted link retries without a limit while the app is in the foreground. The waits are 1, 2, 4 and 8 seconds, then 10 seconds for every later attempt. A lost node can stay down for minutes, so the link waits for it. A foreground wake, a returning network path or a tap on the banner starts the next attempt at once. Only a rejected pairing stops the link. The banner stays one line and shows no error box while the link retries.
 
@@ -80,16 +80,30 @@ When the server reloads the session during a turn, it sends `session_recovery`. 
 
 Type `/` in the composer to see the command list. A tap runs the command and clears the composer.
 
-1. `compact`, `clear` and `usage` run on the server for the current session. The `usage` reply opens in the transcript with one line per account, already expanded.
+1. `compact`, `clear` and `usage` run on the server for the current session. The `usage` reply opens in the transcript with one line per account in used shares, such as `5h 13% used`, already expanded.
 2. `model` and `effort` open the model sheet. `model <text>` fills its filter, and `effort <value>` sets the effort at once.
-3. `context`, `skills` and `memory` ask the server. `context` shows a short count of the window, tools and messages. The others show the server answer as a notice in the transcript.
+3. `context`, `skills` and `memory` ask the server. `context` answers at once with the used share this device measured, such as `Context 42k of 1M used (4%)`, and adds the server counts, such as `25 tools · 5 messages`, when they arrive. The others show the server answer as a notice in the transcript.
 4. `help` leaves `/` in the composer so the list stays open.
 
 Any other text that starts with a slash is sent to the agent as a normal prompt.
 
 ## Model sheet
 
-The sheet lists the current route first, then up to four recently used routes from this device, then one section per provider. Each row shows the model name, with the login type under it. Sections read Claude, OpenCode Go, DeepSeek, then the rest, and each section lists the newest model first. A section with no usable route stays hidden. The filter field narrows the list by model, provider or method. Routes the server cannot serve wait behind a "Show N unavailable" row. The effort chips sit under the title, and Claude has no Minimal chip because the server rejects that value. Only the handle and the title drag the sheet.
+The sheet lists the current route first, then up to four recently used routes from this device, then one section per provider. Each row shows the model name, with the login type under it. When one model has several routes, the session login type and a usable route decide which row counts as current. Recent routes the server cannot serve stay out. Sections read Claude, OpenCode Go, DeepSeek, then the rest, and each section lists the newest model first. A section with no usable route stays hidden. The filter field narrows the list by model, provider or method. Routes the server cannot serve wait behind a "Show N unavailable" row. The effort chips sit under the title, and Claude has no Minimal chip because the server rejects that value. Only the handle and the title drag the sheet.
+
+## Bottom bar
+
+A self-hosted chat shows two compact rows under the composer, above the keyboard. They replace the old usage line.
+
+Row 1 reads the version and build, the model, the effort and the account limits as used shares, such as `5h 13%`. Row 2 reads the session, the folder, the Git branch and the context use, such as `Ctx 4%`. A value the server does not supply stays out.
+
+A tap on the model opens the model sheet, a tap on the context asks the server to compact, a tap on the session copies the full session name and a tap on the Git state opens the changes sheet.
+
+The server sends no context use on attach. The app remembers the last prompt tokens and budget for each session with the prompt count of that measurement. After a restart it shows the value only while the prompt count is the same. A compaction drops the value.
+
+## Known reporting
+
+The app's own log is not readable on the test phone. `scripts/check_log_secrets.py` fails the build when any log call in `src/`, `crates/` or `android/` formats a URL, token, code or another secret. A link it rejects is logged as its scheme and host only.
 
 ## Checks on the phone
 
@@ -113,3 +127,7 @@ Run these checks on the signed preview build with a live gateway. Report the bui
 16. Leave a chat quiet for 30 seconds, then send a prompt. Make sure that the prompt arrives on the first try.
 17. Restart the gateway and wait until it answers again. Make sure that the banner reads "Reconnecting to server" the whole time, that no error box appears and that the chat returns by itself.
 18. Tap the "Reconnecting to server" banner while the server is down. Make sure that the banner shows a new attempt at once.
+19. Open Settings and press back once. Make sure that Settings closes and that the app does not leave. Do the same from the pairing form, the folder sheet, the Git changes sheet and the session map.
+20. Open the model sheet on a model that has two routes for one provider. Make sure that the marked row is the usable route with the session login type and that no recent row names a route the server cannot serve.
+21. Restart the app on a session with one more prompt than the last measurement. Make sure that no context share shows until the next turn measures again.
+22. Run `/context` and `/usage`. Make sure that both state used shares, that the context answer appears at once and gains the tool and message counts, and that the numbers match the bottom bar.

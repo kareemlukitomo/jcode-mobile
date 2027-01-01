@@ -21,6 +21,7 @@ impl MobileApp {
                 state.session_title = Some(sidebar::session_title(s));
                 state.stored_transcript_bytes = s.transcript_bytes.unwrap_or_default();
                 state.working_dir = s.working_dir.clone();
+                state.context_sample = self.prefs.context_sample(&s.session_id);
                 self.seed_startup_tab(state, cx);
             }
             return;
@@ -31,6 +32,7 @@ impl MobileApp {
             state.session_title = Some(sidebar::session_title(s));
             state.stored_transcript_bytes = s.transcript_bytes.unwrap_or_default();
             state.working_dir = s.working_dir.clone();
+            state.context_sample = self.prefs.context_sample(&s.session_id);
             self.seed_startup_tab(state, cx);
         }
     }

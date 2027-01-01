@@ -1714,10 +1714,12 @@ impl MobileApp {
                             batch.iter().rev().find_map(ConnectionOutput::live_sessions).map(<[_]>::to_vec)
                         };
                         if tab != this.active_tab {
+                            let mut context_update = None;
                             if let Some(p) = this.parked.iter_mut().find(|p| p.id == tab) {
                                 for o in batch {
                                     p.session.apply(o);
                                 }
+                                context_update = Some((p.session.session_id.clone(), p.session.context_sample));
                                 if std::mem::take(&mut p.session.account_usage_wanted)
                                     && let Some(connection) = &p.connection
                                 {
@@ -1737,6 +1739,9 @@ impl MobileApp {
                                 if let Some(sessions) = catalog {
                                     this.seed_startup_cloud(&sessions, cx);
                                 }
+                            }
+                            if let Some((id, sample)) = context_update {
+                                this.store_context_sample(id.as_deref(), sample);
                             }
                             this.sync_live_activity();
                             cx.notify();
@@ -1765,6 +1770,7 @@ impl MobileApp {
                         if let Some(sessions) = catalog {
                             this.seed_startup_cloud(&sessions, cx);
                         }
+                        this.sync_context_sample();
                         ios_feel::turn_haptic(was, &this.session);
                         if std::mem::take(&mut this.session.account_usage_wanted) {
                             this.send(|id| Request::AccountUsage { id });
@@ -4509,6 +4515,7 @@ impl MobileApp {
                     ),
             )
             .child(metadata)
+            .child(self.render_bottom_bar(session, tab, preview, t, cx))
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one
@@ -4524,6 +4531,7 @@ impl MobileApp {
             &self.session.available_models,
             self.session.model_name.as_deref().unwrap_or_default(),
             self.session.provider_name.as_deref().unwrap_or_default(),
+            self.session.auth_method.as_deref(),
             &self.prefs.recent_models,
             &filter,
             self.model_show_unavailable,
@@ -4669,6 +4677,37 @@ impl MobileApp {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Keep the measured context use for the next start. The server sends none
+    /// on attach, so this device remembers what it measured.
+    fn sync_context_sample(&mut self) {
+        let id = self.session.session_id.clone();
+        let sample = self.session.context_sample;
+        self.store_context_sample(id.as_deref(), sample);
+    }
+
+    fn store_context_sample(&mut self, id: Option<&str>, sample: Option<jcode_mobile_core::prefs::ContextSample>) {
+        let Some(id) = id.filter(|id| !id.is_empty()) else { return };
+        let changed = match sample {
+            Some(sample) => {
+                let same = self.prefs.context_sample(id) == Some(sample);
+                if !same {
+                    self.prefs.remember_context_sample(id, sample);
+                }
+                !same
+            }
+            None => {
+                let had = self.prefs.context_sample(id).is_some();
+                if had {
+                    self.prefs.forget_context_sample(id);
+                }
+                had
+            }
+        };
+        if changed && !self.offline {
+            let _ = PrefsStore::default_location().save(&self.prefs);
+        }
     }
 
     fn pick_model(&mut self, spec: String, cx: &mut Context<Self>) {

@@ -8,6 +8,7 @@ on:
       - 'android/**'
       - 'src/**'
       - 'scripts/android-*'
+      - 'scripts/check_log_secrets.py'
       - 'crates/**'
       - 'assets/**'
       - 'build.rs'
@@ -19,6 +20,7 @@ on:
       - 'android/**'
       - 'src/**'
       - 'scripts/android-*'
+      - 'scripts/check_log_secrets.py'
       - 'crates/**'
       - 'assets/**'
       - 'build.rs'
@@ -62,6 +64,12 @@ jobs:
           cargo +stable test --locked -p jcode-mobile-core --lib slash_command_
           cargo +stable test --locked -p jcode-mobile-core --lib pair_link::
           cargo +stable test --locked -p jcode-mobile-core --lib qr_decode::
+          cargo +stable test --locked -p jcode-mobile-core --lib context_
+      - name: Fail when a log call formats a url, token or code
+        working-directory: mobile
+        run: |
+          python3 scripts/check_log_secrets.py --self-test
+          python3 scripts/check_log_secrets.py .
 
   build:
     if: github.repository == 'kareemlukitomo/jcode-mobile'
