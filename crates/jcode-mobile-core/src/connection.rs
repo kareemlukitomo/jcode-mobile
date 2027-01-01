@@ -408,6 +408,9 @@ impl Connection {
     /// Call when the app returns to the foreground.
     pub fn wake(&self) {
         crate::timing::event("connection wake", "");
+        // A self-hosted socket may have died while the app was suspended. The
+        // WebSocket ping proves it before the next prompt trusts it.
+        crate::self_hosted::probe_links();
         let _ = self.commands.send(Command::Wake);
     }
 

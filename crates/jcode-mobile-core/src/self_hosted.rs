@@ -8,9 +8,8 @@ use jcode_sdk::{Error as SdkError, ErrorKind, Transport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
-use std::sync::Arc;
-#[cfg(target_os = "android")]
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream,
@@ -22,6 +21,63 @@ const INVALID_URL: &str = "Enter an HTTPS server address, for example https://jc
 const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_TEXT: usize = 200;
+
+/// Ping cadence and dead link thresholds for the WebSocket transport.
+#[derive(Clone, Copy)]
+struct Liveness {
+    /// Send a ping after this long without a ping.
+    every: Duration,
+    /// A ping must be followed by a pong or any frame within this time.
+    timeout: Duration,
+    /// Ping before a request when no frame arrived for this long.
+    idle: Duration,
+    /// Give up on a socket write that does not complete.
+    write: Duration,
+}
+
+impl Default for Liveness {
+    fn default() -> Self {
+        Self {
+            every: Duration::from_secs(20),
+            timeout: Duration::from_secs(10),
+            idle: Duration::from_secs(10),
+            write: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Live transports, so a foreground or resumed app can probe each socket.
+static LINKS: OnceLock<Mutex<Vec<(u64, Arc<tokio::sync::Notify>)>>> = OnceLock::new();
+static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
+
+fn links() -> &'static Mutex<Vec<(u64, Arc<tokio::sync::Notify>)>> {
+    LINKS.get_or_init(Default::default)
+}
+
+fn register_link(probe: Arc<tokio::sync::Notify>) -> u64 {
+    let id = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
+    links().lock().unwrap_or_else(|e| e.into_inner()).push((id, probe));
+    id
+}
+
+fn forget_link(id: u64) {
+    links().lock().unwrap_or_else(|e| e.into_inner()).retain(|(link, _)| *link != id);
+}
+
+/// Prove every live self-hosted link with a WebSocket ping. The gateway
+/// answers a ping with a pong. A link that hears nothing back within its
+/// timeout closes, so the SDK reconnects instead of trusting a dead socket.
+pub fn probe_links() {
+    let probes: Vec<Arc<tokio::sync::Notify>> = links()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, probe)| probe.clone())
+        .collect();
+    for probe in probes {
+        probe.notify_one();
+    }
+}
 
 /// A paired self-hosted server. The token is a device credential: it is never
 /// printed, logged or placed in a URL.
@@ -657,13 +713,27 @@ impl Write for FrameWriter {
     }
 }
 
+/// Send one frame within the write deadline. A socket that cannot take the
+/// frame is treated as dead, even when the kernel buffer took earlier bytes.
+async fn write_frame<S>(sink: &mut S, message: Message, timeout: Duration) -> bool
+where
+    S: futures::Sink<Message> + Unpin,
+{
+    use futures::SinkExt;
+    matches!(tokio::time::timeout(timeout, sink.send(message)).await, Ok(Ok(())))
+}
+
 /// Open a fresh `/api` connection for the server. Returns after the
 /// WebSocket upgrade succeeded; the harness handshake happens on the socket.
 pub fn connect(server: &Server) -> jcode_sdk::Result<Box<dyn Transport>> {
-    connect_inner(server, cfg!(test))
+    connect_inner(server, cfg!(test), Liveness::default())
 }
 
-fn connect_inner(server: &Server, allow_plaintext: bool) -> jcode_sdk::Result<Box<dyn Transport>> {
+fn connect_inner(
+    server: &Server,
+    allow_plaintext: bool,
+    live: Liveness,
+) -> jcode_sdk::Result<Box<dyn Transport>> {
     let url = api_url(server, allow_plaintext)
         .map_err(|_| SdkError::new(ErrorKind::InvalidOption, INVALID_URL))?;
     let host = host_of(&server.origin);
@@ -712,35 +782,85 @@ fn connect_inner(server: &Server, allow_plaintext: bool) -> jcode_sdk::Result<Bo
                 }
                 use futures::{SinkExt, StreamExt};
                 let (mut sink, mut stream) = ws.split();
+                // A dead socket accepts writes into the kernel buffer without
+                // an error. Only a ping that goes unanswered proves it is dead.
+                let probe = Arc::new(tokio::sync::Notify::new());
+                let link = register_link(probe.clone());
+                let mut last_rx = tokio::time::Instant::now();
+                let mut deadline: Option<tokio::time::Instant> = None;
+                let mut next_ping = tokio::time::Instant::now() + live.every;
                 loop {
+                    let due = deadline;
                     tokio::select! {
                         _ = stop_rx.changed() => {
-                            let _ = sink.send(Message::Close(None)).await;
+                            write_frame(&mut sink, Message::Close(None), live.write).await;
                             break;
                         }
+                        _ = probe.notified() => {
+                            if deadline.is_none() {
+                                if !write_frame(&mut sink, Message::Ping(Vec::new()), live.write).await {
+                                    break;
+                                }
+                                deadline = Some(tokio::time::Instant::now() + live.timeout);
+                            }
+                        }
+                        _ = tokio::time::sleep_until(next_ping) => {
+                            next_ping = tokio::time::Instant::now() + live.every;
+                            if deadline.is_none() {
+                                if !write_frame(&mut sink, Message::Ping(Vec::new()), live.write).await {
+                                    break;
+                                }
+                                deadline = Some(tokio::time::Instant::now() + live.timeout);
+                            }
+                        }
+                        _ = async {
+                            match due {
+                                Some(at) => tokio::time::sleep_until(at).await,
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => break,
                         frame = frame_rx.recv() => {
                             let Some(text) = frame else { break };
-                            if sink.send(Message::Text(text)).await.is_err() {
+                            // Probe a quiet link before the request, so a dead
+                            // socket is discovered without a heartbeat wait.
+                            if deadline.is_none() && last_rx.elapsed() >= live.idle {
+                                if !write_frame(&mut sink, Message::Ping(Vec::new()), live.write).await {
+                                    break;
+                                }
+                                deadline = Some(tokio::time::Instant::now() + live.timeout);
+                            }
+                            if !write_frame(&mut sink, Message::Text(text), live.write).await {
                                 break;
                             }
                         }
                         incoming = stream.next() => match incoming {
                             Some(Ok(Message::Text(text))) => {
+                                last_rx = tokio::time::Instant::now();
+                                deadline = None;
                                 if incoming_tx.send(text.into_bytes()).is_err() {
                                     break;
                                 }
                             }
                             Some(Ok(Message::Ping(payload))) => {
-                                if sink.send(Message::Pong(payload)).await.is_err() {
+                                last_rx = tokio::time::Instant::now();
+                                deadline = None;
+                                if !write_frame(&mut sink, Message::Pong(payload), live.write).await {
                                     break;
                                 }
                             }
-                            Some(Ok(Message::Pong(_))) => {}
+                            Some(Ok(Message::Pong(_))) => {
+                                last_rx = tokio::time::Instant::now();
+                                deadline = None;
+                            }
                             Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                            Some(Ok(_)) => {}
+                            Some(Ok(_)) => {
+                                last_rx = tokio::time::Instant::now();
+                                deadline = None;
+                            }
                         }
                     }
                 }
+                forget_link(link);
             });
         });
     if spawned.is_err() {
@@ -769,6 +889,7 @@ fn connect_inner(server: &Server, allow_plaintext: bool) -> jcode_sdk::Result<Bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufRead;
     use std::net::SocketAddr;
     use std::sync::Mutex;
 
@@ -824,7 +945,19 @@ mod tests {
                 .unwrap();
                 use futures::{SinkExt, StreamExt};
                 let (mut sink, mut stream) = ws.split();
-                while let Some(Ok(Message::Text(text))) = stream.next().await {
+                while let Some(message) = stream.next().await {
+                    use tokio_tungstenite::tungstenite::Message;
+                    let Message::Text(text) = (match message {
+                        Ok(Message::Ping(payload)) => {
+                            let _ = sink.send(Message::Pong(payload)).await;
+                            continue;
+                        }
+                        Ok(Message::Text(text)) => Message::Text(text),
+                        Ok(_) => continue,
+                        Err(_) => break,
+                    }) else {
+                        continue;
+                    };
                     seen_thread.lock().unwrap().push(text.clone());
                     let frame: Value = serde_json::from_str(&text).unwrap();
                     let id = frame["id"].as_u64().unwrap_or(0);
@@ -1222,7 +1355,16 @@ mod tests {
                     let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                     use futures::{SinkExt, StreamExt};
                     let (mut sink, mut stream) = ws.split();
-                    while let Some(Ok(Message::Text(text))) = stream.next().await {
+                    while let Some(message) = stream.next().await {
+                        let text = match message {
+                            Ok(Message::Text(text)) => text,
+                            Ok(Message::Ping(payload)) => {
+                                let _ = sink.send(Message::Pong(payload)).await;
+                                continue;
+                            }
+                            Ok(_) => continue,
+                            Err(_) => break,
+                        };
                         let frame: Value = serde_json::from_str(&text).unwrap();
                         let req = frame["req"].as_str().unwrap_or("").to_string();
                         recorded.lock().unwrap().push(req.clone());
@@ -1292,7 +1434,16 @@ mod tests {
                 let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                 use futures::{SinkExt, StreamExt};
                 let (mut sink, mut stream) = ws.split();
-                while let Some(Ok(Message::Text(text))) = stream.next().await {
+                while let Some(message) = stream.next().await {
+                    let text = match message {
+                        Ok(Message::Text(text)) => text,
+                        Ok(Message::Ping(payload)) => {
+                            let _ = sink.send(Message::Pong(payload)).await;
+                            continue;
+                        }
+                        Ok(_) => continue,
+                        Err(_) => break,
+                    };
                     let frame: Value = serde_json::from_str(&text).unwrap();
                     let req = frame["req"].as_str().unwrap_or("").to_string();
                     recorded.lock().unwrap().push(req.clone());
@@ -1349,5 +1500,137 @@ mod tests {
         let seen = requests.lock().unwrap().clone();
         assert_eq!(seen.iter().filter(|r| *r == "hello").count(), 1, "{seen:?}");
         let _ = thread.join();
+    }
+
+    /// A WebSocket fixture that records pings and answers text frames. With
+    /// `answer_pings` false it stays silent, like a server that lost power.
+    fn spawn_probe_ws(answer_pings: bool) -> (Fixture, Arc<Mutex<Vec<String>>>) {
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
+        let events: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorded = events.clone();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                addr_tx.send(listener.local_addr().unwrap()).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                use futures::{SinkExt, StreamExt};
+                let (mut sink, mut stream) = ws.split();
+                while let Some(message) = stream.next().await {
+                    match message {
+                        Ok(Message::Ping(payload)) => {
+                            recorded.lock().unwrap().push("ping".into());
+                            if answer_pings && sink.send(Message::Pong(payload)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(Message::Text(text)) => {
+                            recorded.lock().unwrap().push("text".into());
+                            let frame: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                            let id = frame["id"].as_u64().unwrap_or(0);
+                            let reply = json!({"v":1,"reply_to":id,"ev":"ok"});
+                            if sink.send(Message::Text(reply.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(Message::Close(_)) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            });
+        });
+        (
+            Fixture {
+                addr: addr_rx.recv().unwrap(),
+                seen: Arc::default(),
+                auth: Arc::default(),
+                thread: Some(thread),
+            },
+            events,
+        )
+    }
+
+    fn quick_liveness(timeout: Duration) -> Liveness {
+        Liveness {
+            every: Duration::from_secs(60),
+            timeout,
+            idle: Duration::from_secs(60),
+            write: Duration::from_secs(2),
+        }
+    }
+
+    #[test]
+    fn a_probe_pings_the_live_link_and_a_pong_keeps_it_open() {
+        let (fixture, events) = spawn_probe_ws(true);
+        let server = server_with(&fixture.origin(), "tok", "/srv");
+        let transport = connect_inner(&server, true, quick_liveness(Duration::from_millis(500))).expect("transport");
+        probe_links();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !events.lock().unwrap().iter().any(|e| e == "ping") {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(events.lock().unwrap().iter().any(|e| e == "ping"), "{:?}", events.lock().unwrap());
+        // The pong arrived, so a request still crosses the link afterwards.
+        let (mut reader, mut writer) = transport.split().expect("split");
+        writer.write_all(b"{\"req\":\"ping\",\"id\":1}\n").unwrap();
+        writer.flush().unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"ev\":\"ok\""), "{line}");
+        drop(reader);
+        drop(writer);
+        fixture.join();
+    }
+
+    #[test]
+    fn an_unanswered_ping_ends_the_link_so_the_sdk_reconnects() {
+        let (fixture, events) = spawn_probe_ws(false);
+        let server = server_with(&fixture.origin(), "tok", "/srv");
+        // The periodic ping, not a probe, finds the silent server here.
+        let live = Liveness {
+            every: Duration::from_millis(50),
+            timeout: Duration::from_millis(300),
+            idle: Duration::from_secs(60),
+            write: Duration::from_secs(2),
+        };
+        let transport = connect_inner(&server, true, live).expect("transport");
+        let (mut reader, writer) = transport.split().expect("split");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = tx.send(reader.read_line(&mut line));
+        });
+        let ended = rx.recv_timeout(Duration::from_secs(5)).expect("a silent link must end");
+        assert_eq!(ended.unwrap(), 0, "a dead link reads as EOF for the SDK");
+        assert!(events.lock().unwrap().iter().any(|e| e == "ping"), "{:?}", events.lock().unwrap());
+        drop(writer);
+        fixture.join();
+    }
+
+    #[test]
+    fn a_quiet_link_pings_before_the_request_it_carries() {
+        let (fixture, events) = spawn_probe_ws(true);
+        let server = server_with(&fixture.origin(), "tok", "/srv");
+        let live = Liveness {
+            every: Duration::from_secs(60),
+            timeout: Duration::from_secs(2),
+            idle: Duration::from_millis(100),
+            write: Duration::from_secs(2),
+        };
+        let transport = connect_inner(&server, true, live).expect("transport");
+        let (mut reader, mut writer) = transport.split().expect("split");
+        std::thread::sleep(Duration::from_millis(250));
+        writer.write_all(b"{\"req\":\"ping\",\"id\":7}\n").unwrap();
+        writer.flush().unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"ev\":\"ok\""), "{line}");
+        let seen = events.lock().unwrap().clone();
+        assert_eq!(seen.first().map(String::as_str), Some("ping"), "{seen:?}");
+        assert_eq!(seen.last().map(String::as_str), Some("text"), "{seen:?}");
+        drop(reader);
+        drop(writer);
+        fixture.join();
     }
 }
