@@ -240,6 +240,13 @@ fn pair_with(origin: &str, code: &str, allow_plaintext: bool) -> Result<Server, 
     if health["gateway"] == Value::Bool(false) {
         return Err(format!("{host} reports that its JCode gateway is disabled."));
     }
+    // The gateway reports harness_api when it serves the mobile interface on
+    // /api. An older server answers 404 there, so fail before the code is used.
+    if health["harness_api"] != Value::Bool(true) {
+        return Err(format!(
+            "{host} has no /api endpoint for the mobile interface. Update the JCode server."
+        ));
+    }
     let reported_dir = health["working_dir"].as_str().unwrap_or_default().to_string();
 
     let pair_url = base.join("pair").map_err(|_| INVALID_URL.to_string())?;
@@ -845,8 +852,8 @@ mod tests {
         let error = connect(&server).err().expect("401 is an error");
         assert_eq!(error.kind, ErrorKind::CloudAuth);
         assert!(error.message.contains("revoked"), "{}", error.message);
-        fixture.join();
         assert_eq!(*fixture.auth.lock().unwrap(), Some("Bearer old-token".to_string()));
+        fixture.join();
         let debug = format!("{server:?}");
         assert!(!debug.contains("old-token"), "token leaked in Debug");
     }
@@ -875,7 +882,7 @@ mod tests {
     #[test]
     fn pair_reads_the_token_and_default_folder() {
         let fixture = spawn_http(vec![
-            ("/health", 200, json!({"status": "ok", "gateway": true, "working_dir": "/srv/home"})),
+            ("/health", 200, json!({"status": "ok", "gateway": true, "harness_api": true, "working_dir": "/srv/home"})),
             ("/pair", 200, json!({"token": "token-1", "working_dir": "/srv/home"})),
         ]);
         let server = pair_with(&fixture.origin(), "code-123", true).expect("pairing");
@@ -889,7 +896,7 @@ mod tests {
     #[test]
     fn pair_reports_the_server_refusal_text() {
         let fixture = spawn_http(vec![
-            ("/health", 200, json!({"status": "ok", "gateway": true, "working_dir": "/srv/home"})),
+            ("/health", 200, json!({"status": "ok", "gateway": true, "harness_api": true, "working_dir": "/srv/home"})),
             ("/pair", 401, json!({"error": "pairing code expired"})),
         ]);
         let error = pair_with(&fixture.origin(), "code-123", true).expect_err("refused");
