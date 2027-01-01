@@ -287,6 +287,117 @@ fn pair_with(origin: &str, code: &str, allow_plaintext: bool) -> Result<Server, 
 
 // MARK: Pairing storage
 
+// MARK: Folder check
+
+/// Answer to `GET /dirs`: the subfolders of one absolute server folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    /// The absolute folder the server answered for.
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub exists: bool,
+    #[serde(default)]
+    pub is_dir: bool,
+    /// The parent folder, or `None` at the filesystem root.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Names of subfolders only, sorted, without hidden folders.
+    #[serde(default)]
+    pub entries: Vec<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    /// Why the server could not read an existing folder.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl Listing {
+    /// A folder that can start a session.
+    pub fn usable(&self) -> bool {
+        self.exists && self.is_dir
+    }
+
+    /// A sentence for the banner when the folder cannot start a session.
+    pub fn problem(&self, requested: &str) -> Option<String> {
+        if !self.exists {
+            return Some(format!("The server has no folder {requested}."));
+        }
+        if !self.is_dir {
+            return Some(format!("{requested} is not a folder on the server."));
+        }
+        self.error
+            .as_deref()
+            .filter(|error| !error.trim().is_empty())
+            .map(|error| format!("The server cannot read {requested}: {error}"))
+    }
+}
+
+/// Outcome of a folder check before a session starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderCheck {
+    /// The server described the folder.
+    Checked(Listing),
+    /// 404: an older gateway without `/dirs`. Continue with `CreateSession`.
+    Unavailable,
+    /// 401: the pairing is missing, unknown or revoked.
+    Revoked(String),
+    /// The check did not complete. Continue with `CreateSession`.
+    Failed(String),
+}
+
+/// Ask the server about `path` before a session starts. An empty `path` asks
+/// for the server default folder.
+pub fn check_folder(server: &Server, path: &str) -> FolderCheck {
+    check_folder_with(server, path, cfg!(test))
+}
+
+fn check_folder_with(server: &Server, path: &str, allow_plaintext: bool) -> FolderCheck {
+    let origin = match normalize_origin(&server.origin, allow_plaintext) {
+        Ok(origin) => origin,
+        Err(error) => return FolderCheck::Failed(error),
+    };
+    let host = host_of(&origin);
+    let mut url = match Url::parse(&origin).and_then(|base| base.join("dirs")) {
+        Ok(url) => url,
+        Err(_) => return FolderCheck::Failed(INVALID_URL.to_string()),
+    };
+    if !path.is_empty() {
+        url.query_pairs_mut().append_pair("path", path);
+    }
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(PAIR_TIMEOUT))
+            .build(),
+    );
+    let bearer = format!("Bearer {}", server.token);
+    let mut response = match agent.get(url.as_str()).header("Authorization", bearer.as_str()).call() {
+        Ok(response) => response,
+        Err(error) => return FolderCheck::Failed(reach_error(error, &host)),
+    };
+    let status = response.status().as_u16();
+    let body = response.body_mut().read_to_string().unwrap_or_default();
+    if status == 200 {
+        return match serde_json::from_str::<Listing>(&body) {
+            Ok(listing) => FolderCheck::Checked(listing),
+            Err(_) => FolderCheck::Failed(format!("{host} returned an invalid folder listing.")),
+        };
+    }
+    let data: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    match status {
+        401 | 403 => FolderCheck::Revoked(format!(
+            "{host} rejected this device's pairing. Pair again with a new one-time code."
+        )),
+        404 => FolderCheck::Unavailable,
+        400 => FolderCheck::Failed(
+            server_reason(&data).unwrap_or_else(|| "Use an absolute folder path.".to_string()),
+        ),
+        _ => FolderCheck::Failed(format!("{host} answered /dirs with HTTP {status}.")),
+    }
+}
+
 /// Android's application installs a Keystore-backed store before loading a
 /// pairing. Implementations must encrypt at rest and must never log the bytes.
 #[cfg(target_os = "android")]
@@ -770,6 +881,7 @@ mod tests {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let auth: Arc<Mutex<Option<String>>> = Arc::default();
+        let (seen_thread, auth_thread) = (seen.clone(), auth.clone());
         let thread = std::thread::spawn(move || {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             addr_tx.send(listener.local_addr().unwrap()).unwrap();
@@ -804,10 +916,18 @@ mod tests {
                 }
                 let head = String::from_utf8_lossy(&request[..header_end.min(request.len())]).to_string();
                 let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let route_path = target.split('?').next().unwrap_or("/");
+                seen_thread.lock().unwrap().push(head.clone());
+                *auth_thread.lock().unwrap() = head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("authorization")
+                        .then(|| value.trim().to_owned())
+                });
                 let fallback = ("", 404u16, json!({"error": "not found"}));
                 let (_, status, body) = routes
                     .iter()
-                    .find(|(path, _, _)| target.trim_end_matches('/') == path.trim_end_matches('/'))
+                    .find(|(path, _, _)| route_path.trim_end_matches('/') == path.trim_end_matches('/'))
                     .unwrap_or(&fallback);
                 let payload = body.to_string();
                 let _ = write!(
@@ -981,5 +1101,72 @@ mod tests {
         assert!(api_url(&server, false).unwrap().scheme() == "wss");
         let prefixed = server_with("https://jcode.example/gateway/", "token", "/srv");
         assert_eq!(api_url(&prefixed, false).unwrap().as_str(), "wss://jcode.example/gateway/api");
+    }
+
+    #[test]
+    fn folder_check_reads_the_listing_with_the_bearer_token() {
+        let fixture = spawn_http(vec![(
+            "/dirs",
+            200,
+            json!({
+                "path": "/srv/home", "exists": true, "is_dir": true, "parent": "/srv",
+                "entries": ["alpha", "beta"], "truncated": false
+            }),
+        )]);
+        let server = server_with(&fixture.origin(), "token-2", "/srv/home");
+        match check_folder_with(&server, "/srv/home", true) {
+            FolderCheck::Checked(listing) => {
+                assert!(listing.usable());
+                assert_eq!(listing.entries, vec!["alpha".to_string(), "beta".to_string()]);
+                assert_eq!(listing.parent.as_deref(), Some("/srv"));
+                assert!(listing.problem("/srv/home").is_none());
+            }
+            other => panic!("unexpected folder check: {other:?}"),
+        }
+        assert_eq!(*fixture.auth.lock().unwrap(), Some("Bearer token-2".to_string()));
+        let requests = fixture.seen.lock().unwrap().clone();
+        assert!(requests[0].starts_with("GET /dirs?path=%2Fsrv%2Fhome "), "{}", requests[0]);
+        fixture.join();
+    }
+
+    #[test]
+    fn folder_problems_name_a_missing_file_or_unreadable_folder() {
+        let missing = Listing { path: "/srv/gone".into(), ..Default::default() };
+        assert_eq!(
+            missing.problem("/srv/gone").as_deref(),
+            Some("The server has no folder /srv/gone.")
+        );
+        let file = Listing { path: "/srv/file".into(), exists: true, is_dir: false, ..Default::default() };
+        assert_eq!(
+            file.problem("/srv/file").as_deref(),
+            Some("/srv/file is not a folder on the server.")
+        );
+        let unreadable = Listing {
+            path: "/root".into(),
+            exists: true,
+            is_dir: true,
+            error: Some("permission denied".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            unreadable.problem("/root").as_deref(),
+            Some("The server cannot read /root: permission denied")
+        );
+        assert!(!unreadable.usable());
+    }
+
+    #[test]
+    fn folder_check_keeps_a_revoked_pairing_and_an_old_gateway_distinct() {
+        let revoked = spawn_http(vec![("/dirs", 401, json!({"error": "unauthorized"}))]);
+        let server = server_with(&revoked.origin(), "token", "/srv");
+        match check_folder_with(&server, "/srv", true) {
+            FolderCheck::Revoked(message) => assert!(message.contains("pairing"), "{message}"),
+            other => panic!("expected a revoked pairing, got {other:?}"),
+        }
+        revoked.join();
+        let old = spawn_http(vec![("/dirs", 404, json!({"error": "Not found"}))]);
+        let server = server_with(&old.origin(), "token", "/srv");
+        assert_eq!(check_folder_with(&server, "/srv", true), FolderCheck::Unavailable);
+        old.join();
     }
 }

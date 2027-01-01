@@ -112,6 +112,11 @@ impl MobileApp {
         self.invalidate_auth();
         self.select_reports(None);
         self.discard_account_workspace(cx);
+        if !self.offline {
+            // A leftover cloud login would let crash and diagnostics uploads
+            // reach Jcode servers. Self-hosted mode has no Jcode account.
+            self.store.clear();
+        }
         self.account = None;
         self.server = Some(server);
         self.pairing = None;
@@ -134,6 +139,53 @@ impl MobileApp {
         self.pairing = None;
         self.screen = Screen::SignIn;
         cx.notify();
+    }
+
+    /// Move a tab to a server folder after the gateway confirms the folder.
+    /// A missing, non-folder or unreadable path is rejected before any tab,
+    /// connection or session is created. An older gateway without `/dirs`
+    /// skips the check and lets the server answer `CreateSession`.
+    pub(super) fn change_dir_checked(
+        &mut self,
+        dir: String,
+        workspace: Workspace,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let reuse_tab = self.session.transcript.is_empty();
+        let check = dir.clone();
+        let task = cx.background_spawn(async move {
+            jcode_mobile_core::self_hosted::check_folder(&server, &check)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let dir = dir.clone();
+            this.update(cx, |this, cx| {
+                use jcode_mobile_core::self_hosted::FolderCheck;
+                let reject = match &result {
+                    FolderCheck::Checked(listing) => listing.problem(&dir),
+                    FolderCheck::Revoked(message) => Some(message.clone()),
+                    FolderCheck::Unavailable | FolderCheck::Failed(_) => None,
+                };
+                if let Some(message) = reject {
+                    haptics::play(Haptic::Error);
+                    this.session.error_banner = Some(message.clone());
+                    this.toast(&message);
+                    cx.notify();
+                    return;
+                }
+                if reuse_tab {
+                    this.start_in_dir(Some(dir), workspace, cx);
+                } else {
+                    this.new_tab_on_workspace(Some(dir), workspace, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Settings block for the paired server: host, default folder and unpair.

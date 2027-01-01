@@ -269,7 +269,7 @@ impl MobileApp {
     }
 
     /// An empty transcript can still own a draft outside the visible composer.
-    fn start_in_dir(&mut self, dir: Option<String>, workspace: Workspace, cx: &mut Context<Self>) {
+    pub(super) fn start_in_dir(&mut self, dir: Option<String>, workspace: Workspace, cx: &mut Context<Self>) {
         if self.is_local_chat() || !self.session.transcript.is_empty() || self.session.is_processing { return; }
         let current = self.session.cloud_workspace();
         if current != Workspace::Discover && current != workspace { return; }
@@ -332,6 +332,9 @@ impl MobileApp {
         let same = self.session.working_dir.as_deref().map(|d| d.trim_end_matches('/')) == Some(dir.trim_end_matches('/'));
         if same {
             cx.notify();
+        } else if self.server.is_some() {
+            // A self-hosted server can confirm the folder before a session starts.
+            self.change_dir_checked(dir, workspace, cx);
         } else if self.session.transcript.is_empty() {
             self.start_in_dir(Some(dir), workspace, cx);
         } else {
