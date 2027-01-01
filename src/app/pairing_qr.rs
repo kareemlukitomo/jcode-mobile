@@ -138,6 +138,10 @@ impl MobileApp {
                 haptics::play(Haptic::Error);
                 self.pairing_status(NO_CODE);
             }
+            Reading::Unreadable => {
+                haptics::play(Haptic::Error);
+                self.pairing_status(UNREADABLE);
+            }
         }
         cx.notify();
     }
@@ -235,3 +239,5 @@ impl MobileApp {
 
 /// No QR code in the picture, or the picture has no QR code at all.
 const NO_CODE: &str = "No QR code found in this picture. Use a screenshot of the code that jcode-pair prints.";
+/// The picture format itself could not be read.
+const UNREADABLE: &str = "Could not read this picture. Use a PNG or JPEG screenshot of the QR code.";

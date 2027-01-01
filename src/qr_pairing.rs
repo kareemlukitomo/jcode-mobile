@@ -24,8 +24,10 @@ pub(crate) enum Reading {
     Link(PairLink),
     /// A QR code that cannot start a pairing request.
     Foreign(PairLinkError),
-    /// No QR code could be read in the picture.
+    /// The picture was read, but it holds no QR code.
     NoCode,
+    /// The picture is not a format the app can read, for example HEIC.
+    Unreadable,
 }
 
 /// One picture picker result, with the request id that asked for it.
@@ -101,7 +103,7 @@ pub(crate) fn cancel(request: u64) {
 /// the photo, then the code, with no network access.
 pub(crate) fn read_picture(bytes: &[u8]) -> Reading {
     let Some(photo) = crate::media::decode_photo(bytes, MAX_PHOTO_SIDE) else {
-        return Reading::NoCode;
+        return Reading::Unreadable;
     };
     let gray = photo.to_luma8();
     let Some(text) = qr_decode::decode_gray(gray.as_raw(), gray.width() as usize, gray.height() as usize)
