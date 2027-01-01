@@ -186,15 +186,6 @@ pub(super) fn fit(rows: [Row; 2], available: f32, cell: f32) -> [Row; 2] {
     [Row { cells: shrink(top.cells) }, Row { cells: shrink(bottom.cells) }]
 }
 
-/// `0.1.0 #87` is the app build used by Cloud. A self-hosted bar shows the
-/// version its server reported instead.
-pub(super) fn app_version() -> String {
-    match jcode_mobile_core::crash::testflight_ordinal() {
-        Some(ordinal) => format!("{} #{ordinal}", env!("CARGO_PKG_VERSION")),
-        None => env!("CARGO_PKG_VERSION").to_string(),
-    }
-}
-
 /// The used share of the context window: `Ctx 4%`. An unknown budget hides it.
 pub(super) fn context_cell(window: jcode_mobile_core::session::ContextWindow) -> Option<(String, Tone)> {
     let used = window.used?;
@@ -295,9 +286,6 @@ impl MobileApp {
             .min_w_0()
             .w_full()
             .px(px(12.));
-        if self.bar_confirm {
-            column = column.child(self.render_compact_confirm(busy, t, cx));
-        }
         let mut nth = 0usize;
         for (row_index, row) in rows.into_iter().enumerate() {
             if row.cells.is_empty() {
@@ -348,23 +336,49 @@ impl MobileApp {
             }
             column = column.child(line);
         }
+        // The question covers the two rows instead of pushing the chat up, so
+        // the reader does not move while it is open. It paints last.
+        if self.bar_confirm {
+            column = column.child(self.render_compact_confirm(busy, t, cx));
+        }
         column.into_any_element()
     }
 
-    /// A small confirmation before a compaction. A tap on the bar never
-    /// compacts at once.
+    /// The compaction question. It covers the two bar rows while it is open,
+    /// so a tap on the context never compacts at once and the chat never moves.
     fn render_compact_confirm(&self, busy: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, text: &'static str, strong: bool, t: &Theme| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .a11y_button(text)
+                .flex_1()
+                .min_w_0()
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .ink_border(999., if strong { t.border_focus } else { t.text_muted })
+                .cursor_pointer()
+                .child(label(text, if strong { t.text_strong } else { t.text_secondary }, 12.))
+        };
         div()
             .id("bar-compact-confirm")
             .debug_selector(|| "bar-compact-confirm".into())
-            .mb(px(6.))
-            .px(px(12.))
-            .py(px(8.))
+            .absolute()
+            .left(px(12.))
+            .right(px(12.))
+            .bottom(px(2.))
+            .h(px(2. * COMPOSER_BUTTON_SIZE))
             .flex()
-            .items_center()
-            .gap(px(8.))
-            .rounded(px(12.))
-            .bg(t.surface)
+            .flex_col()
+            .justify_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .rounded(px(14.))
+            .bg(t.raised)
+            .ink_border(14., t.text_muted)
             .child(
                 label(
                     if busy {
@@ -373,53 +387,38 @@ impl MobileApp {
                         "Compact this session?"
                     },
                     t.text_strong,
-                    12.,
+                    12.5,
                 )
-                .flex_1()
+                .w_full()
+                .text_center()
                 .min_w_0(),
             )
             .child(
                 div()
-                    .id("bar-compact-cancel")
-                    .debug_selector(|| "bar-compact-cancel".into())
-                    .a11y_button("Cancel")
-                    .h(px(32.))
-                    .px(px(10.))
                     .flex()
                     .items_center()
-                    .rounded_full()
-                    .ink_border(999., t.text_muted)
-                    .cursor_pointer()
-                    .child(label("Cancel", t.text_secondary, 12.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.bar_confirm = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("bar-compact-yes")
-                    .debug_selector(|| "bar-compact-yes".into())
-                    .a11y_button("Compact")
-                    .h(px(32.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .ink_border(999., t.border_focus)
-                    .cursor_pointer()
-                    .when(!busy, |d| d.bg(t.selection))
-                    .when(busy, |d| d.opacity(0.45))
-                    .child(label("Compact", t.text_strong, 12.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.session.is_processing {
-                            return;
-                        }
-                        haptics::play(Haptic::Selection);
-                        this.bar_confirm = false;
-                        this.send(|id| Request::Compact { id });
-                        cx.notify();
-                    })),
+                    .gap(px(8.))
+                    .w_full()
+                    .child(button("bar-compact-cancel", "Cancel", false, t).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.bar_confirm = false;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        button("bar-compact-yes", "Compact", true, t)
+                            .when(!busy, |d| d.bg(t.selection))
+                            .when(busy, |d| d.opacity(0.45))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.session.is_processing {
+                                    return;
+                                }
+                                haptics::play(Haptic::Selection);
+                                this.bar_confirm = false;
+                                this.send(|id| Request::Compact { id });
+                                cx.notify();
+                            })),
+                    ),
             )
             .into_any_element()
     }
