@@ -24,6 +24,7 @@ pub mod glasses;
 pub mod inline_html;
 pub mod mobile_sync;
 pub mod pair_link;
+pub mod qr_decode;
 pub mod prefs;
 pub mod routes;
 pub mod self_hosted;
