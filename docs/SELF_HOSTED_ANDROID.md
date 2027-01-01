@@ -58,6 +58,8 @@ The tests use local fixtures. A passing CI run does not verify your ingress, phy
 
 The app keeps its own heartbeat on the `/api` socket. It sends a ping every 20 seconds and expects a frame within 10 seconds of that ping. If the last received frame is older than 10 seconds, the app pings before it writes the next request. The app also pings when it returns to the foreground. A ping without an answer ends the socket, and the SDK opens a new one.
 
+A self-hosted link retries without a limit while the app is in the foreground. The waits are 1, 2, 4 and 8 seconds, then 10 seconds for every later attempt. A lost node can stay down for minutes, so the link waits for it. A foreground wake, a returning network path or a tap on the banner starts the next attempt at once. Only a rejected pairing stops the link. The banner stays one line and shows no error box while the link retries.
+
 A prompt stays visible until the server shows it. The pending row has three states:
 
 1. `Sending` from the tap until the server accepts the prompt. An acceptance reply (`message_accepted`), a text delta or a reasoning delta counts as acceptance.
@@ -80,3 +82,5 @@ Run these checks on the signed preview build with a live gateway. Report the bui
 8. Turn airplane mode on, send a prompt, and turn airplane mode off. Make sure that the row reads "Not sent" and that Retry sends it.
 9. Restart the gateway during a turn. Make sure that the notice appears and that the turn continues without a new user row.
 10. Leave a chat quiet for 30 seconds, then send a prompt. Make sure that the prompt arrives on the first try.
+11. Restart the gateway and wait until it answers again. Make sure that the banner reads "Reconnecting to server" the whole time, that no error box appears and that the chat returns by itself.
+12. Tap the "Reconnecting to server" banner while the server is down. Make sure that the banner shows a new attempt at once.

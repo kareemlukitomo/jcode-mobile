@@ -550,6 +550,12 @@ impl MobileApp {
     pub(super) fn connection_panel(&self, problem: Notice, compact: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let retry = self.may_retry_read(problem);
         let owner = self.read_owner();
+        // A quiet server can sit in its backoff. A tap asks for the retry now
+        // instead of waiting for the next attempt.
+        let resumable = self.self_hosted()
+            && matches!(problem.kind, Kind::Retrying(_) | Kind::Disconnected)
+            && !retry
+            && self.connection.is_some();
         // With the keyboard up a 320pt phone can have just 44pt between
         // tabs and editor. Keep the full explanation in the status label.
         div()
@@ -571,6 +577,18 @@ impl MobileApp {
                     .debug_selector(|| "connection-status".into())
                     .role(gpui::Role::Status)
                     .aria_label(problem.spoken())
+                    .when(resumable, |d| {
+                        d.cursor_pointer()
+                            .a11y_button(format!("{}. Tap to retry now.", problem.spoken()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if matches!(this.session.phase, ConnectionPhase::Failed { .. }) {
+                                    this.reconnect(cx);
+                                } else if let Some(connection) = &this.connection {
+                                    connection.wake();
+                                }
+                                cx.notify();
+                            }))
+                    })
                     .when(compact, |d| {
                         let room = self.content_width() - 28. - if retry { 106. } else { 0. };
                         let (text, size) = problem.fitted_title(room, 12.);

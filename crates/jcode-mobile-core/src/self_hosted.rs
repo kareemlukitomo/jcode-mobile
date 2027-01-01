@@ -186,7 +186,11 @@ impl Mode {
 /// WebSocket for every connection attempt.
 pub fn config(server: &Server) -> crate::Config {
     let mut config = crate::Config::custom(factory(server.clone()));
-    config.max_reconnect_attempts = Some(4);
+    // A lost node stays down for minutes. Keep retrying while the app is in
+    // the foreground, with 1, 2, 4, 8 and then 10 second waits. Only a
+    // rejected pairing stops the loop.
+    config.max_reconnect_attempts = None;
+    config.max_backoff = Duration::from_secs(10);
     config
 }
 
@@ -1260,7 +1264,9 @@ mod tests {
         let server = server_with("https://jcode.example/", "token", "/srv/default");
         let config = config(&server);
         assert!(matches!(config.endpoint, crate::Endpoint::Custom(_)));
-        assert_eq!(config.max_reconnect_attempts, Some(4));
+        // A lost node must not exhaust the retry budget.
+        assert_eq!(config.max_reconnect_attempts, None);
+        assert_eq!(config.max_backoff, Duration::from_secs(10));
         assert_eq!(api_url(&server, false).unwrap().as_str(), "wss://jcode.example/api");
         assert!(api_url(&server, false).unwrap().scheme() == "wss");
         let prefixed = server_with("https://jcode.example/gateway/", "token", "/srv");
@@ -1416,6 +1422,79 @@ mod tests {
         assert_eq!(seen.iter().filter(|r| *r == "create_session").count(), 1, "{seen:?}");
         assert_eq!(seen.iter().filter(|r| *r == "attach_session").count(), 1, "{seen:?}");
         assert_eq!(seen.iter().filter(|r| *r == "hello").count(), 2, "{seen:?}");
+        let _ = thread.join();
+    }
+
+    /// A server that stays down for minutes must not use up the retry budget.
+    /// Only a rejected pairing stops the loop.
+    #[test]
+    fn a_server_that_stays_down_keeps_the_link_retrying() {
+        use crate::{Connection, ConnectionOutput, ConnectionPhase};
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
+        let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = dials.clone();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                addr_tx.send(listener.local_addr().unwrap()).unwrap();
+                // A lost node refuses connections until it is back.
+                for _ in 0..6 {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    drop(socket);
+                }
+                let (stream, _) = listener.accept().await.unwrap();
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                use futures::{SinkExt, StreamExt};
+                let (mut sink, mut stream) = ws.split();
+                while let Some(message) = stream.next().await {
+                    let text = match message {
+                        Ok(Message::Text(text)) => text,
+                        Ok(Message::Ping(payload)) => {
+                            let _ = sink.send(Message::Pong(payload)).await;
+                            continue;
+                        }
+                        Ok(_) => continue,
+                        Err(_) => break,
+                    };
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    let id = frame["id"].as_u64().unwrap_or(0);
+                    let reply = match frame["req"].as_str().unwrap_or("") {
+                        "hello" => json!({"v":1,"reply_to":id,"ev":"hello_ok","version":1,"server":"fake"}),
+                        "create_session" => json!({"v":1,"reply_to":id,"ev":"attached","session":{"session_id":"s1","status":"idle"}}),
+                        "get_history" => json!({"v":1,"reply_to":id,"ev":"history","session_id":"s1","messages":[]}),
+                        "list_sessions" => json!({"v":1,"reply_to":id,"ev":"sessions","sessions":[]}),
+                        _ => json!({"v":1,"reply_to":id,"ev":"ok"}),
+                    };
+                    if sink.send(Message::Text(reply.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        });
+        let addr = addr_rx.recv().unwrap();
+        let server = server_with(&format!("http://{addr}/"), "tok", "/srv");
+        let mut config = config(&server);
+        config.base_backoff = Duration::from_millis(10);
+        let (connection, output) = Connection::start_with_channel(config, None);
+        let mut connected = false;
+        let mut failed = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline && !connected && failed.is_none() {
+            match output.recv_timeout(Duration::from_millis(200)) {
+                Ok(ConnectionOutput::Phase(ConnectionPhase::Connected)) => connected = true,
+                Ok(ConnectionOutput::Phase(ConnectionPhase::Failed { reason })) => failed = Some(reason),
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => break,
+            }
+        }
+        connection.stop();
+        assert_eq!(failed, None::<String>, "a down server must not stop the link");
+        assert!(connected, "the link must reconnect once the server answers");
+        assert!(dials.load(std::sync::atomic::Ordering::SeqCst) > 6, "{:?}", dials);
         let _ = thread.join();
     }
 

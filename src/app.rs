@@ -1146,6 +1146,12 @@ impl MobileApp {
             }
             config.max_reconnect_attempts = Some(6);
         }
+        // A self-hosted server keeps its own tab record on this device. Reopen
+        // the last tab the user had there, and no blank tab before it.
+        if !cloud_account && startup && self.synced.layout.history.selected.is_some() {
+            config.restore_recent_on_startup = true;
+            config.startup_tabs = self.synced.layout.history.clone();
+        }
         config.working_dir = working_dir;
         config.fork_from = fork_from;
         let resumes = resume.is_some();

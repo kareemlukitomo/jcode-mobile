@@ -127,6 +127,42 @@ impl PrefsStore {
         self.tabs().clear();
     }
 
+    // A self-hosted server has no account. Keep its tabs beside the account
+    // file, keyed by the server origin so a second server starts empty.
+    fn local_tabs(&self) -> Self {
+        Self::new(self.path.with_file_name("tabs-local.json"))
+    }
+
+    fn all_local_tabs(&self) -> std::collections::BTreeMap<String, TabHistory> {
+        std::fs::read(self.local_tabs().path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn load_local_tabs(&self, origin: &str) -> TabHistory {
+        self.all_local_tabs().remove(origin).unwrap_or_default()
+    }
+
+    pub fn save_local_tabs(&self, origin: &str, tabs: &TabHistory) -> std::io::Result<()> {
+        let mut all = self.all_local_tabs();
+        if !all.contains_key(origin) && all.len() >= 8 {
+            // Keep the record bounded. Serve the oldest server first.
+            if let Some(first) = all.keys().next().cloned() {
+                all.remove(&first);
+            }
+        }
+        all.insert(origin.to_string(), tabs.clone());
+        self.local_tabs().save_json(&all)
+    }
+
+    pub fn forget_local_tabs(&self, origin: &str) {
+        let mut all = self.all_local_tabs();
+        if all.remove(origin).is_some() {
+            let _ = self.local_tabs().save_json(&all);
+        }
+    }
+
     // Keep the disclosure version and login separate from device-wide preferences.
     fn ai_sharing(&self) -> Self {
         Self::new(self.path.with_file_name("ai-sharing-v1.json"))
@@ -299,6 +335,27 @@ mod tests {
         assert_eq!(reopened.load_tabs(&account), TabHistory::default());
         std::fs::write(s.tabs().path, "broken").unwrap();
         assert_eq!(reopened.load_tabs(&account), TabHistory::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn self_hosted_tabs_survive_restart_per_server_origin() {
+        use crate::startup_sessions::Tab;
+        let (s, dir) = store();
+        let origin = "https://jcode.example.org/";
+        let mut tabs = s.load_local_tabs(origin);
+        assert_eq!(tabs, TabHistory::default());
+        tabs.select(Tab::Cloud("chat-1".into()), 123);
+        tabs.dismiss("chat-2".into(), 120);
+        s.save_local_tabs(origin, &tabs).unwrap();
+        let reopened = PrefsStore::new(s.path.clone());
+        assert_eq!(reopened.load_local_tabs(origin), tabs);
+        assert_eq!(reopened.load_local_tabs("https://other.example.org/"), TabHistory::default());
+        assert!(!std::fs::read_to_string(s.local_tabs().path).unwrap().contains("token"));
+        reopened.forget_local_tabs(origin);
+        assert_eq!(reopened.load_local_tabs(origin), TabHistory::default());
+        std::fs::write(s.local_tabs().path, "broken").unwrap();
+        assert_eq!(reopened.load_local_tabs(origin), TabHistory::default());
         let _ = std::fs::remove_dir_all(dir);
     }
 

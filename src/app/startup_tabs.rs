@@ -8,7 +8,8 @@ impl MobileApp {
         cx: &mut Context<Self>,
     ) -> Option<u64> {
         let sid = session.session_id.as_deref()?;
-        if self.account.is_none()
+        // A paired self-hosted server is a backend without an account.
+        if !self.signed_in()
             || sid.trim().is_empty()
             || self.synced.layout.history.dismissed(sid)
             || self.session.session_id.as_deref() == Some(sid)

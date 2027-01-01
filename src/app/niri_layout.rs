@@ -70,11 +70,7 @@ pub(super) struct State {
 
 impl MobileApp {
     pub(super) fn prepare_startup_route(&mut self, cx: &mut Context<Self>) {
-        if !self.offline
-            && let Some(account) = &self.account
-        {
-            self.synced.layout.history = PrefsStore::default_location().load_tabs(account);
-        }
+        self.load_tab_history();
         if self.auto_send.is_some() || !self.composer.read(cx).text().is_empty() {
             self.open_cloud_connection(None, None, None, true, super::Workspace::Discover, cx);
             return;
@@ -112,11 +108,29 @@ impl MobileApp {
         self.keep_current_tab();
     }
 
+    /// The tab record belongs to the active backend. A self-hosted server has
+    /// no account, so it keeps its own record beside the account file.
+    pub(super) fn load_tab_history(&mut self) {
+        if self.offline {
+            return;
+        }
+        if let Some(account) = &self.account {
+            self.synced.layout.history = PrefsStore::default_location().load_tabs(account);
+        } else if let Some(server) = &self.server {
+            self.synced.layout.history =
+                PrefsStore::default_location().load_local_tabs(server.origin());
+        }
+    }
+
     pub(super) fn save_tab_history(&self) {
-        if !self.offline
-            && let Some(account) = &self.account
-        {
+        if self.offline {
+            return;
+        }
+        if let Some(account) = &self.account {
             let _ = PrefsStore::default_location().save_tabs(account, &self.synced.layout.history);
+        } else if let Some(server) = &self.server {
+            let _ = PrefsStore::default_location()
+                .save_local_tabs(server.origin(), &self.synced.layout.history);
         }
     }
 

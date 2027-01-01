@@ -275,6 +275,7 @@ impl MobileApp {
         self.sign_in_error = None;
         self.account_profile_requested = false;
         self.screen = Screen::Chat;
+        self.load_tab_history();
         self.open_cloud_connection(None, None, None, true, Workspace::Discover, cx);
         cx.notify();
     }
@@ -283,6 +284,9 @@ impl MobileApp {
     pub(super) fn unpair_self_hosted(&mut self, cx: &mut Context<Self>) {
         if !self.offline {
             let _ = jcode_mobile_core::self_hosted::clear();
+            if let Some(server) = &self.server {
+                PrefsStore::default_location().forget_local_tabs(server.origin());
+            }
         }
         haptics::play(Haptic::Rigid);
         self.invalidate_auth();

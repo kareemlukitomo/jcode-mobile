@@ -46,6 +46,7 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           cargo +stable test --locked -p jcode-mobile-core --lib self_hosted::tests
           cargo +stable test --locked -p jcode-mobile-core --lib send_delivery_
+          cargo +stable test --locked -p jcode-mobile-core --lib self_hosted_tabs_
 
   build:
     if: github.repository == 'kareemlukitomo/jcode-mobile' && github.ref == 'refs/heads/main'

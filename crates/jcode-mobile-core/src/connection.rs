@@ -56,6 +56,8 @@ pub struct Config {
     pub endpoint: Endpoint,
     pub max_reconnect_attempts: Option<u32>,
     pub base_backoff: Duration,
+    /// Ceiling for the retry delay while the app stays in the foreground.
+    pub max_backoff: Duration,
     /// Device network path. While set, retries wait instead of counting.
     pub phone_offline: Arc<AtomicBool>,
     pub working_dir: Option<String>,
@@ -113,6 +115,7 @@ impl Config {
             endpoint,
             max_reconnect_attempts: None,
             base_backoff: Duration::from_secs(1),
+            max_backoff: Duration::from_secs(30),
             phone_offline: device_path(),
             working_dir: None,
             directory_workspace: None,
@@ -905,7 +908,7 @@ fn run(
             return;
         }
         phase(ConnectionPhase::Reconnecting { attempt });
-        let delay = (config.base_backoff * 2u32.saturating_pow(attempt - 1)).min(Duration::from_secs(30));
+        let delay = (config.base_backoff * 2u32.saturating_pow(attempt - 1)).min(config.max_backoff);
         crate::timing::event("session retry", &format!("attempt={attempt} backoff={}ms", delay.as_millis()));
         if !inbox.lock().unwrap().sleep(delay) {
             break;
