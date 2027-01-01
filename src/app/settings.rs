@@ -126,6 +126,12 @@ impl MobileApp {
             .px(px(12.))
             .rounded(px(12.))
             .ink_border(12., t.text_muted);
+        if self.self_hosted() {
+            // Account, devices, cloud machine and GitHub all use Jcode
+            // servers. Only the server itself and local gestures remain.
+            list = list.child(self.server_settings(t, cx));
+            list = list.child(ink_divider(t.border));
+        }
         for (section, id, title) in [
             (Section::Account, "settings-account", "Account & privacy"),
             (Section::Devices, "settings-devices", "Devices"),
@@ -133,6 +139,9 @@ impl MobileApp {
             (Section::Gestures, "gesture-guide", "Gesture guide"),
             (Section::GitHub, "settings-github", "GitHub"),
         ] {
+            if self.self_hosted() && section != Section::Gestures {
+                continue;
+            }
             let expanded = self.settings_section == Some(section);
             let action = if expanded { "Collapse" } else { "Show" };
             let row = div()

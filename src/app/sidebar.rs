@@ -164,7 +164,7 @@ impl MobileApp {
     /// layout, drawer closed, and the pan began in the left zone.
     pub(super) fn pull_opens_drawer(&self, at: gpui::Point<gpui::Pixels>) -> bool {
         let (left, width) = self.screen_span().unwrap_or((0., self.content_width()));
-        let docked = width >= super::ios_system::WIDE_MIN && self.account.is_some();
+        let docked = width >= super::ios_system::WIDE_MIN && self.signed_in();
         let origin = f32::from(self.pan_origin.unwrap_or(at).x);
         self.screen == Screen::Chat
             && !docked
@@ -259,7 +259,7 @@ impl MobileApp {
     /// Focus the tab already showing `session_id`, or resume it in a new tab.
     pub(super) fn drawer_open_session(&mut self, session_id: String, cx: &mut Context<Self>) {
         if self.route_known_local_chat(&session_id, None, cx) { return; }
-        if self.account.is_none() {
+        if !self.signed_in() {
             return;
         }
         if self.session.session_id.as_deref() != Some(&session_id) {
@@ -530,7 +530,9 @@ impl MobileApp {
 
     /// Compact desktop-style account pill. The entire 44pt row opens settings.
     pub(super) fn render_account_footer(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let email = self.account.as_ref().and_then(|a| a.email.clone()).unwrap_or_else(|| "Not signed in".into());
+        let email = self.account.as_ref().and_then(|a| a.email.clone())
+            .or_else(|| self.server.as_ref().map(|server| server.host()))
+            .unwrap_or_else(|| "Not signed in".into());
         let initial = email.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
         div()
             .id("drawer-account").a11y_button("Jcode account and settings")

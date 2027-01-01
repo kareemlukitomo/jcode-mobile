@@ -20,7 +20,7 @@ impl MobileApp {
         // The preview bezel is part of the fixed device size, not the chat.
         // Using its outer width rewraps neighboring panels on tab activation.
         let bezel = if self.device.is_some() && std::env::var_os("JCODE_MOBILE_FRAMELESS").is_none() { 2. } else { 0. };
-        let content = (if w >= WIDE_MIN && self.account.is_some() { w - SIDEBAR_WIDTH } else { w } - bezel).max(1.);
+        let content = (if w >= WIDE_MIN && self.signed_in() { w - SIDEBAR_WIDTH } else { w } - bezel).max(1.);
         self.content_width = content;
         let changed = system::poll(cx);
         // Setters are idempotent. Synchronize every entity, including newly
@@ -73,7 +73,7 @@ impl MobileApp {
     /// iPad/wide: chat with the session list docked on the left. Narrow:
     /// `body` unchanged (the slide-in drawer serves phones).
     pub(super) fn wrap_wide(&mut self, body: AnyElement, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.screen_width(window) < WIDE_MIN || self.account.is_none() {
+        if self.screen_width(window) < WIDE_MIN || !self.signed_in() {
             return body;
         }
         let sidebar = div()

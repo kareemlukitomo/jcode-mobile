@@ -603,7 +603,7 @@ impl MobileApp {
     /// Both entry paths take ownership from chat gestures. In particular, a
     /// cancelled horizontal pan must not change tabs on its eventual lift.
     fn prepare_session_map(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.screen != Screen::Chat || self.account.is_none() || self.drawer_open
+        if self.screen != Screen::Chat || !self.signed_in() || self.drawer_open
             || self.model_picker || self.dir_picker || self.git_info.open || self.attach.menu {
             return false;
         }
@@ -719,7 +719,7 @@ impl MobileApp {
     }
 
     fn add_on_strip(&mut self, row: usize, cx: &mut Context<Self>) {
-        if !self.map.interactive() || self.account.is_none() { return; }
+        if !self.map.interactive() || !self.signed_in() { return; }
         self.new_cloud_tab(super::Workspace::Discover, cx);
         self.map.set_row(self.active_tab, row);
         self.map.set_open(false);

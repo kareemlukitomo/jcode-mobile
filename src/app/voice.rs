@@ -915,7 +915,11 @@ impl MobileApp {
             return;
         }
         let Some(account) = self.account.clone() else {
-            self.voice.error = Some("Sign in to use voice transcription.".into());
+            self.voice.error = Some(if self.server.is_some() {
+                "Voice needs a Jcode Cloud relay and is not available on a self-hosted server.".into()
+            } else {
+                "Sign in to use voice transcription.".into()
+            });
             cx.notify();
             return;
         };

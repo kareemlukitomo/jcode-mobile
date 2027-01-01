@@ -22,6 +22,9 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeInit(
             jcode_mobile_core::cloud::install_android_account_storage(Arc::new(
                 AndroidAccountStorage,
             ));
+            jcode_mobile_core::self_hosted::install_android_self_hosted_storage(Arc::new(
+                AndroidSelfHostedStorage,
+            ));
         }
         _ => log::error!("Android service initialization failed"),
     }
@@ -95,6 +98,41 @@ impl jcode_mobile_core::cloud::AndroidAccountStorage for AndroidAccountStorage {
     fn clear(&self) -> std::io::Result<()> {
         with(|env, obj| {
             env.call_method(obj, "accountClear", "()V", &[])?;
+            Ok(())
+        })
+        .map_err(std::io::Error::other)
+    }
+}
+
+struct AndroidSelfHostedStorage;
+impl jcode_mobile_core::self_hosted::AndroidSelfHostedStorage for AndroidSelfHostedStorage {
+    fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+        with(|env, obj| {
+            let bytes = env.call_method(obj, "selfHostedRead", "()[B", &[])?.l()?;
+            if bytes.is_null() {
+                Ok(None)
+            } else {
+                env.convert_byte_array(JByteArray::from(bytes)).map(Some)
+            }
+        })
+        .map_err(std::io::Error::other)
+    }
+    fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        with(|env, obj| {
+            let bytes = env.byte_array_from_slice(bytes)?;
+            env.call_method(
+                obj,
+                "selfHostedWrite",
+                "([B)V",
+                &[JValue::Object(bytes.as_ref())],
+            )?;
+            Ok(())
+        })
+        .map_err(std::io::Error::other)
+    }
+    fn clear(&self) -> std::io::Result<()> {
+        with(|env, obj| {
+            env.call_method(obj, "selfHostedClear", "()V", &[])?;
             Ok(())
         })
         .map_err(std::io::Error::other)

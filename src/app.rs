@@ -16,6 +16,7 @@ use jcode_mobile_core::{
     Account, AccountStore, Config, Connection, ConnectionOutput, ConnectionPhase, LocalIntent,
     Prefs, PrefsStore, Request, Role, SessionState, ToolStatus, TranscriptEntry, Workspace, cloud,
 };
+use jcode_mobile_core::self_hosted::{Mode, Server};
 
 use crate::haptics::{self, Haptic};
 use crate::text_input::{InputDraft, TextInput, TextInputEvent};
@@ -46,7 +47,7 @@ mod connection_feedback;
 #[cfg(test)]
 mod coverage_inventory;
 mod default_dir;
-mod direct_host;
+mod self_hosted;
 mod git_info;
 mod github_settings;
 #[cfg(test)]
@@ -180,7 +181,9 @@ pub struct MobileApp {
     connection: Option<Connection>,
     session: SessionState,
     // Sign-in form: email, then the 6-digit code.
-    direct: Option<direct_host::Panel>,
+    pairing: Option<self_hosted::PairForm>,
+    /// Paired self-hosted server. Never set together with a cloud account.
+    server: Option<Server>,
     email: Entity<TextInput>,
     code: Entity<TextInput>,
     login_token: Option<String>,
@@ -456,7 +459,8 @@ impl MobileApp {
             account_profile_requested: false,
             connection: None,
             session: SessionState::default(),
-            direct: None,
+            pairing: None,
+            server: None,
             email,
             code,
             login_token: None,
@@ -598,6 +602,7 @@ impl MobileApp {
             // the saved login exists but is unreadable for now. Retry.
             app.retry_locked_account(cx);
         }
+        let has_account = account.is_some();
         if let Some(account) = account {
             app.connect(account, cx);
             // Dev hook: JCODE_MOBILE_TABS=N opens N session tabs.
@@ -624,6 +629,13 @@ impl MobileApp {
                 }
                 app.map.set_open(true);
                 app.map.progress = 1.;
+            }
+        }
+        if !offline && !has_account {
+            // A stored self-hosted pairing is a backend beside the cloud
+            // account. It opens the same chat without any Jcode sign-in.
+            if let Some(server) = jcode_mobile_core::self_hosted::load() {
+                app.activate_self_hosted(server, cx);
             }
         }
         let _ = window;
@@ -1095,9 +1107,12 @@ impl MobileApp {
             return;
         }
         self.ensure_account_profile(cx);
-        let Some(account) = self.account.clone() else {
+        let Some(mode) = self.mode() else {
             return;
         };
+        // Only a cloud account enables the Jcode services. A self-hosted
+        // server runs over its own WebSocket and skips every cloud preflight.
+        let cloud_account = mode.shows_cloud_features();
         let explicit = working_dir.is_some();
         let working_dir =
             self.new_session_dir(resume.as_deref(), working_dir, fork_from.as_deref());
@@ -1105,25 +1120,30 @@ impl MobileApp {
             // Show the location label before the server confirms it.
             self.session.working_dir = working_dir.clone();
         }
-        let mut config = Config::cloud(account);
+        let mut config = match &mode {
+            Mode::Cloud(account) => Config::cloud(account.clone()),
+            Mode::SelfHosted(server) => jcode_mobile_core::self_hosted::config(server),
+        };
         #[cfg(any(target_os = "ios", target_os = "android"))]
         { config.direct_video_sheet = Some(crate::media::video_sheet); }
         config.workspace = workspace;
-        if !startup && resume.is_none() && fork_from.is_none() && workspace != Workspace::Persistent {
-            config.prepared = self.synced.next_cloud.take();
-        }
-        if !explicit && working_dir.is_some() {
-            config.directory_workspace = Some(if self.prefs.default_dir_execution {
-                Workspace::Execution
-            } else { Workspace::Persistent });
-        }
-        config.restore_recent_on_startup = startup;
-        if startup {
-            config.startup_tabs = self.synced.layout.history.clone();
+        if cloud_account {
+            if !startup && resume.is_none() && fork_from.is_none() && workspace != Workspace::Persistent {
+                config.prepared = self.synced.next_cloud.take();
+            }
+            if !explicit && working_dir.is_some() {
+                config.directory_workspace = Some(if self.prefs.default_dir_execution {
+                    Workspace::Execution
+                } else { Workspace::Persistent });
+            }
+            config.restore_recent_on_startup = startup;
+            if startup {
+                config.startup_tabs = self.synced.layout.history.clone();
+            }
+            config.max_reconnect_attempts = Some(6);
         }
         config.working_dir = working_dir;
         config.fork_from = fork_from;
-        config.max_reconnect_attempts = Some(6);
         let resumes = resume.is_some();
         let (tx, rx) = unbounded();
         let conn = Connection::start(config, resume, move |o| {
@@ -1244,7 +1264,7 @@ impl MobileApp {
     /// Insert beside the source without waking a parked session just to use
     /// its location. `park_active` preserves that tab's draft and attachments.
     fn insert_empty_tab_after(&mut self, source: u64, cx: &mut Context<Self>) -> bool {
-        if self.account.is_none() {
+        if !self.signed_in() {
             return false;
         }
         let Some(at) = self.tab_order.iter().position(|&tab| tab == source) else {
@@ -2132,8 +2152,8 @@ impl MobileApp {
     }
 
     fn render_sign_in(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.direct.is_some() {
-            return self.render_direct_host(t, cx);
+        if self.pairing.is_some() {
+            return self.render_pairing(t, cx);
         }
         if self.pending_account.is_some() {
             return self.render_ai_permission(t, cx);
@@ -2227,7 +2247,7 @@ impl MobileApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 window.blur(cx);
                                 window.dismiss_virtual_keyboard();
-                                this.direct = Some(direct_host::Panel::new(cx));
+                                this.pairing = Some(self_hosted::PairForm::new(cx));
                                 cx.notify();
                             })))
                     })
@@ -2518,7 +2538,7 @@ impl MobileApp {
                     })),
             );
         }
-        let connected = self.account.is_some();
+        let connected = self.signed_in();
         div()
             .flex()
             .items_center()
@@ -3462,7 +3482,8 @@ impl MobileApp {
     fn empty_panel(&self, session: &SessionState, recent: Option<AnyElement>, t: &Theme) -> gpui::Div {
         const GUTTER: f32 = 16.;
         let login = self.account.as_ref().filter(|_| !self.session_is_local_chat(session))
-            .map(account_profile::login_label);
+            .map(account_profile::login_label)
+            .or_else(|| self.server.as_ref().map(|server| format!("Self-hosted · {}", server.host())));
         let version = version_label();
         let size = version_size(version, self.content_width() - 2. * GUTTER);
         div()
@@ -5059,7 +5080,7 @@ impl MobileApp {
         .into_iter()
         .find(|input| input.read(cx).is_focused(window))
         .cloned()
-        .or_else(|| self.direct.as_ref().and_then(|panel| panel.focused(window, cx)))
+        .or_else(|| self.pairing.as_ref().and_then(|form| form.focused(window, cx)))
         .or_else(|| self.focused_rename_input(window, cx))
         .or_else(|| self.shortcut_input().filter(|i| i.read(cx).is_focused(window)).cloned())
         .or_else(|| {

@@ -254,7 +254,7 @@ impl MobileApp {
     /// A pan that began on the composer's input line, with the chat in front.
     pub(super) fn pan_opens_camera(&self, at: Point<Pixels>) -> bool {
         let start = self.pan_origin.unwrap_or(at);
-        self.account.is_some()
+        self.signed_in()
             && self.scene().menus
             && !self.feel.voice_gesture.active()
             && self
@@ -808,7 +808,7 @@ impl MobileApp {
     fn feel_apply(&mut self, a: Action, window: &mut Window, cx: &mut Context<Self>) {
         match a {
             Action::Back => {
-                self.screen = if self.account.is_some() {
+                self.screen = if self.signed_in() {
                     Screen::Chat
                 } else {
                     Screen::SignIn
@@ -1768,7 +1768,7 @@ impl MobileApp {
         {
             return;
         }
-        if self.account.is_none() || self.offline {
+        if !self.signed_in() || self.offline {
             return;
         }
         let Some(sid) = self.tab_session(id).and_then(|s| s.session_id.clone()) else {

@@ -746,9 +746,20 @@ fn run(
                     attach(&client, target_session.as_deref(), dir)
                 })
                 .map_err(|e| {
+                    // A self-hosted server answers a bad folder or a session it
+                    // no longer has with a request error. Retrying cannot help
+                    // and would hide the server's explanation in the banner.
+                    let rejected_request = matches!(config.endpoint, Endpoint::Custom(_))
+                        && matches!(
+                            e.kind,
+                            ErrorKind::Harness(
+                                jcode_sdk::api::ErrorCode::InvalidRequest
+                                    | jcode_sdk::api::ErrorCode::UnknownSession
+                            )
+                        );
                     // A lost create reply is ambiguous. Do not open another
                     // empty Cloud chat on every reconnect or retry a missing id.
-                    if renewal.is_some() && target_session.is_none() {
+                    if rejected_request || (renewal.is_some() && target_session.is_none()) {
                         record_error(&e.kind);
                         Failure::Fatal(e.message)
                     } else {

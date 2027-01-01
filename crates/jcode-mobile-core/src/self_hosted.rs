@@ -1,0 +1,973 @@
+//! Self-hosted JCode server: one-time pair exchange, Keystore-backed pairing
+//! storage and the harness API over `wss://<host>/api`.
+//!
+//! The server speaks the same frames as `jcode api --stdio`. Each WebSocket
+//! text message carries exactly one JSON frame in both directions, without a
+//! trailing newline. The first client frame is always `hello`.
+use jcode_sdk::{Error as SdkError, ErrorKind, Transport};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::{self, Read, Write};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio_tungstenite::{
+    Connector, MaybeTlsStream, WebSocketStream,
+    tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
+};
+use url::Url;
+
+const INVALID_URL: &str = "Enter an HTTPS server address, for example https://jcode.example";
+const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_TEXT: usize = 200;
+
+/// A paired self-hosted server. The token is a device credential: it is never
+/// printed, logged or placed in a URL.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Server {
+    /// Normalized HTTPS origin with a trailing slash.
+    origin: String,
+    /// Device token from `POST /pair`.
+    token: String,
+    /// Absolute default folder reported by `/health` or `/pair`.
+    working_dir: String,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("origin", &self.origin)
+            .field("working_dir", &self.working_dir)
+            .field("token", &"[redacted]")
+            .finish()
+    }
+}
+
+impl Server {
+    /// Base HTTPS address, for example `https://jcode.example/`.
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// Host name and port shown in the interface, without a path.
+    pub fn host(&self) -> String {
+        host_of(&self.origin)
+    }
+
+    /// Folder the server offers for a new session. It is empty only when the
+    /// server did not report one.
+    pub fn working_dir(&self) -> &str {
+        &self.working_dir
+    }
+
+    /// Default folder for a new session. An explicit choice wins; a resumed,
+    /// forked or home-requested session keeps its own directory.
+    pub fn new_session_dir(&self, explicit: Option<String>, keep_session_dir: bool) -> Option<String> {
+        if keep_session_dir {
+            return None;
+        }
+        explicit
+            .filter(|dir| dir.starts_with('/'))
+            .or_else(|| Some(self.working_dir.clone()))
+            .filter(|dir| dir.starts_with('/'))
+    }
+}
+
+/// Which backend the app is using. A self-hosted server needs no Jcode Cloud
+/// account and must not send any request to Jcode servers.
+#[derive(Clone, Debug)]
+pub enum Mode {
+    Cloud(crate::Account),
+    SelfHosted(Server),
+}
+
+impl Mode {
+    /// Decide the backend from what is stored on the device. A stored
+    /// self-hosted pairing wins over a leftover cloud account so that no
+    /// request goes to Jcode servers while the phone shows the self-hosted
+    /// server.
+    pub fn resolve(account: Option<crate::Account>, server: Option<Server>) -> Option<Self> {
+        if let Some(server) = server {
+            return Some(Self::SelfHosted(server));
+        }
+        account.map(Self::Cloud)
+    }
+
+    pub const fn is_self_hosted(&self) -> bool {
+        matches!(self, Self::SelfHosted(_))
+    }
+
+    /// Cloud features need Jcode servers: the account, billing, cloud
+    /// machines, mobile sync, push notifications and provider logins.
+    pub const fn shows_cloud_features(&self) -> bool {
+        matches!(self, Self::Cloud(_))
+    }
+
+    /// Voice transcription streams through a Jcode Cloud relay derived from
+    /// the cloud account address, so a self-hosted server cannot use it.
+    pub const fn voice_available(&self) -> bool {
+        matches!(self, Self::Cloud(_))
+    }
+
+    pub fn server(&self) -> Option<&Server> {
+        match self {
+            Self::SelfHosted(server) => Some(server),
+            Self::Cloud(_) => None,
+        }
+    }
+
+    pub fn account(&self) -> Option<&crate::Account> {
+        match self {
+            Self::Cloud(account) => Some(account),
+            Self::SelfHosted(_) => None,
+        }
+    }
+}
+
+/// Connection settings for a paired server. The factory dials a fresh
+/// WebSocket for every connection attempt.
+pub fn config(server: &Server) -> crate::Config {
+    let mut config = crate::Config::custom(factory(server.clone()));
+    config.max_reconnect_attempts = Some(4);
+    config
+}
+
+/// A transport factory for [`crate::Connection`].
+pub fn factory(server: Server) -> crate::TransportFactory {
+    Arc::new(move || connect(&server))
+}
+
+fn brief(text: &str) -> String {
+    let clean: String = text.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect();
+    clean.trim().to_string()
+}
+
+fn host_of(origin: &str) -> String {
+    Url::parse(origin)
+        .ok()
+        .and_then(|url| {
+            let host = url.host_str()?.to_string();
+            Some(match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host,
+            })
+        })
+        .unwrap_or_else(|| origin.to_string())
+}
+
+fn normalize_origin(raw: &str, allow_plaintext: bool) -> Result<String, String> {
+    let raw = raw.trim();
+    let mut url = Url::parse(raw).map_err(|_| INVALID_URL.to_string())?;
+    let secure = url.scheme() == "https" || (allow_plaintext && url.scheme() == "http");
+    if !secure
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || raw.contains('\\')
+        || raw.chars().any(char::is_control)
+    {
+        return Err(INVALID_URL.to_string());
+    }
+    if !url.path().ends_with('/') {
+        url.path_segments_mut()
+            .map_err(|_| INVALID_URL.to_string())?
+            .push("");
+    }
+    Ok(url.to_string())
+}
+
+fn reach_error(error: ureq::Error, host: &str) -> String {
+    match error {
+        ureq::Error::HostNotFound => {
+            format!("Could not find {host}. Check the server address and the phone's network.")
+        }
+        ureq::Error::Timeout(_) => {
+            format!("{host} did not answer in time. Check the network and try again.")
+        }
+        ureq::Error::Io(io) => format!("Cannot reach {host}: {}", brief(&io.to_string())),
+        ureq::Error::StatusCode(status) => format!("{host} answered HTTP {status}."),
+        other => format!("Cannot reach {host}: {}", brief(&other.to_string())),
+    }
+}
+
+fn server_reason(data: &Value) -> Option<String> {
+    ["error", "message", "detail"]
+        .into_iter()
+        .find_map(|key| data[key].as_str())
+        .map(brief)
+        .filter(|text| !text.is_empty())
+}
+
+/// Exchange a one-time pairing code for a device token. Reads `/health`
+/// first so a wrong address fails before the code is spent.
+pub fn pair(origin: &str, code: &str) -> Result<Server, String> {
+    pair_with(origin, code, cfg!(test))
+}
+
+fn pair_with(origin: &str, code: &str, allow_plaintext: bool) -> Result<Server, String> {
+    let origin = normalize_origin(origin, allow_plaintext)?;
+    let host = host_of(&origin);
+    let code = code.trim();
+    if code.is_empty() {
+        return Err("Enter the one-time pairing code from the server.".into());
+    }
+    let base = Url::parse(&origin).map_err(|_| INVALID_URL.to_string())?;
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(PAIR_TIMEOUT))
+            .build(),
+    );
+    let health_url = base.join("health").map_err(|_| INVALID_URL.to_string())?;
+    let mut response = agent.get(health_url.as_str()).call().map_err(|e| reach_error(e, &host))?;
+    let status = response.status().as_u16();
+    if status == 404 {
+        return Err(format!("{host} has no /health endpoint. Check the server address."));
+    }
+    if status != 200 {
+        return Err(format!("{host} answered /health with HTTP {status}."));
+    }
+    let health: Value = response
+        .body_mut()
+        .read_json()
+        .map_err(|_| format!("{host} did not return JCode health JSON."))?;
+    if health["status"] != "ok" {
+        return Err(format!("{host} does not report a healthy JCode gateway."));
+    }
+    if health["gateway"] == Value::Bool(false) {
+        return Err(format!("{host} reports that its JCode gateway is disabled."));
+    }
+    let reported_dir = health["working_dir"].as_str().unwrap_or_default().to_string();
+
+    let pair_url = base.join("pair").map_err(|_| INVALID_URL.to_string())?;
+    let mut response = agent
+        .post(pair_url.as_str())
+        .send_json(json!({
+            "device_id": uuid::Uuid::new_v4().to_string(),
+            "device_name": "JCode Android",
+            "code": code,
+        }))
+        .map_err(|e| reach_error(e, &host))?;
+    let status = response.status().as_u16();
+    let body = response.body_mut().read_to_string().unwrap_or_default();
+    let data: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    if status != 200 {
+        let reason = server_reason(&data).unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(format!("{host} refused the pairing: {reason}"));
+    }
+    let token = data["token"]
+        .as_str()
+        .filter(|token| !token.is_empty() && token.len() <= 1024)
+        .ok_or_else(|| format!("{host} did not return a device token."))?
+        .to_owned();
+    let working_dir = data["working_dir"]
+        .as_str()
+        .filter(|dir| dir.starts_with('/'))
+        .map(str::to_owned)
+        .or_else(|| Some(reported_dir).filter(|dir| dir.starts_with('/')))
+        .unwrap_or_default();
+    Ok(Server {
+        origin,
+        token,
+        working_dir,
+    })
+}
+
+// MARK: Pairing storage
+
+/// Android's application installs a Keystore-backed store before loading a
+/// pairing. Implementations must encrypt at rest and must never log the bytes.
+#[cfg(any(target_os = "android", test))]
+pub trait AndroidSelfHostedStorage: Send + Sync + 'static {
+    fn read(&self) -> io::Result<Option<Vec<u8>>>;
+    fn write(&self, bytes: &[u8]) -> io::Result<()>;
+    fn clear(&self) -> io::Result<()>;
+}
+
+#[cfg(any(target_os = "android", test))]
+static ANDROID_STORAGE: OnceLock<Arc<dyn AndroidSelfHostedStorage>> = OnceLock::new();
+
+/// Install once during Android bootstrap, before loading a pairing.
+#[cfg(any(target_os = "android", test))]
+pub fn install_android_self_hosted_storage(store: Arc<dyn AndroidSelfHostedStorage>) -> bool {
+    ANDROID_STORAGE.set(store).is_ok()
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_storage() -> io::Result<&'static dyn AndroidSelfHostedStorage> {
+    ANDROID_STORAGE.get().map(Arc::as_ref).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            "Android secure pairing storage is not initialized",
+        )
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+fn pairing_path() -> std::path::PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("jcode-mobile")
+        .join("self-hosted.json")
+}
+
+fn decode(bytes: &[u8]) -> Option<Server> {
+    serde_json::from_slice(bytes).ok()
+}
+
+/// Load the stored pairing. `None` when absent or unreadable.
+pub fn load() -> Option<Server> {
+    #[cfg(target_os = "android")]
+    {
+        let bytes = android_storage().ok()?.read().ok()??;
+        decode(&bytes)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        decode(&std::fs::read(pairing_path()).ok()?)
+    }
+}
+
+/// Persist the pairing. On Android the bytes are encrypted with an Android
+/// Keystore key. Never prints the token.
+pub fn save(server: &Server) -> Result<(), String> {
+    let bytes = serde_json::to_vec(server).map_err(|_| "Could not encode the pairing.".to_string())?;
+    #[cfg(target_os = "android")]
+    {
+        android_storage()
+            .and_then(|store| store.write(&bytes))
+            .map_err(|_| "Could not store the pairing securely.".to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let path = pairing_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| "Could not create the data folder.".to_string())?;
+        }
+        std::fs::write(&path, &bytes).map_err(|_| "Could not store the pairing.".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+}
+
+/// Forget the stored pairing.
+pub fn clear() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        android_storage()
+            .and_then(|store| store.clear())
+            .map_err(|_| "Could not remove the stored pairing.".to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        match std::fs::remove_file(pairing_path()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err("Could not remove the stored pairing.".to_string()),
+        }
+    }
+}
+
+// MARK: Harness API WebSocket transport
+
+fn api_url(server: &Server, allow_plaintext: bool) -> Result<Url, String> {
+    let mut url = Url::parse(&server.origin).map_err(|_| INVALID_URL.to_string())?;
+    let scheme = if url.scheme() == "https" {
+        "wss"
+    } else if allow_plaintext && url.scheme() == "http" {
+        "ws"
+    } else {
+        return Err(INVALID_URL.to_string());
+    };
+    url.set_scheme(scheme).map_err(|_| INVALID_URL.to_string())?;
+    let path = format!("{}api", url.path());
+    url.set_path(&path);
+    Ok(url)
+}
+
+fn classify_connect_error(error: tokio_tungstenite::tungstenite::Error, host: &str) -> SdkError {
+    use tokio_tungstenite::tungstenite::Error as WsError;
+    match error {
+        WsError::Http(response) => {
+            let status = response.status().as_u16();
+            match status {
+                401 | 403 => SdkError::new(
+                    ErrorKind::CloudAuth,
+                    format!("{host} rejected this device's pairing. It was revoked or it expired. Pair again with a new one-time code."),
+                ),
+                404 => SdkError::new(
+                    ErrorKind::StartupFailed,
+                    format!("{host} has no /api endpoint. Check the server address and the JCode server version."),
+                ),
+                _ => SdkError::new(
+                    ErrorKind::ConnectFailed,
+                    format!("{host} answered the WebSocket upgrade with HTTP {status}."),
+                ),
+            }
+        }
+        WsError::Io(io) => SdkError::new(
+            ErrorKind::ConnectFailed,
+            match io.kind() {
+                io::ErrorKind::ConnectionRefused => format!("Cannot reach {host}: the connection was refused."),
+                io::ErrorKind::TimedOut => format!("{host} did not answer in time."),
+                _ => format!("Cannot reach {host}: {}", brief(&io.to_string())),
+            },
+        ),
+        other => SdkError::new(
+            ErrorKind::ConnectFailed,
+            format!("Could not connect to {host}: {}", brief(&other.to_string())),
+        ),
+    }
+}
+
+type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn dial(url: Url, token: &str, host: &str) -> jcode_sdk::Result<Ws> {
+    let mut request = url
+        .as_str()
+        .into_client_request()
+        .map_err(|_| SdkError::new(ErrorKind::InvalidOption, INVALID_URL))?;
+    let mut header = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+        SdkError::new(
+            ErrorKind::CloudAuth,
+            "The stored pairing token is not valid. Pair again with a new one-time code.",
+        )
+    })?;
+    header.set_sensitive(true);
+    request.headers_mut().insert("Authorization", header);
+    // Certificate validation stays strict: bundled roots only, no bypass.
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| SdkError::new(ErrorKind::Transport, "TLS configuration failed."))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        None,
+        true,
+        Some(Connector::Rustls(Arc::new(config))),
+    )
+    .await
+    .map(|(ws, _)| ws)
+    .map_err(|error| classify_connect_error(error, host))
+}
+
+struct WsTransport {
+    frames: tokio::sync::mpsc::UnboundedSender<String>,
+    incoming: std::sync::mpsc::Receiver<Vec<u8>>,
+    stop: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Transport for WsTransport {
+    fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.stop.clone()
+    }
+
+    fn split(self: Box<Self>) -> jcode_sdk::Result<(Box<dyn io::BufRead + Send>, Box<dyn Write + Send>)> {
+        Ok((
+            Box::new(io::BufReader::new(Frames { incoming: self.incoming, pending: Vec::new() })),
+            Box::new(FrameWriter { frames: self.frames, scratch: Vec::new() }),
+        ))
+    }
+}
+
+/// Yields each WebSocket text message as one NDJSON line for the SDK reader.
+struct Frames {
+    incoming: std::sync::mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+    // Not part of the public type; keeps the struct constructible in one place.
+}
+
+impl Read for Frames {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        while self.pending.is_empty() {
+            match self.incoming.recv() {
+                Ok(mut frame) => {
+                    frame.push(b'\n');
+                    self.pending = frame;
+                }
+                // The socket closed. The SDK reconnects on EOF.
+                Err(_) => return Ok(0),
+            }
+        }
+        let count = self.pending.len().min(out.len());
+        out[..count].copy_from_slice(&self.pending[..count]);
+        self.pending.drain(..count);
+        Ok(count)
+    }
+}
+
+/// Turns each NDJSON line from the SDK writer into one WebSocket text frame.
+struct FrameWriter {
+    frames: tokio::sync::mpsc::UnboundedSender<String>,
+    scratch: Vec<u8>,
+}
+
+impl Write for FrameWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.scratch.extend_from_slice(data);
+        while let Some(end) = self.scratch.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.scratch.drain(..=end).collect();
+            let frame = &line[..line.len() - 1];
+            if frame.is_empty() {
+                continue;
+            }
+            let text = std::str::from_utf8(frame)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "API frame is not UTF-8"))?
+                .to_owned();
+            self.frames.send(text).map_err(|_| {
+                io::Error::new(io::ErrorKind::NotConnected, "The server connection is closed.")
+            })?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Open a fresh `/api` connection for the server. Returns after the
+/// WebSocket upgrade succeeded; the harness handshake happens on the socket.
+pub fn connect(server: &Server) -> jcode_sdk::Result<Box<dyn Transport>> {
+    connect_inner(server, cfg!(test))
+}
+
+fn connect_inner(server: &Server, allow_plaintext: bool) -> jcode_sdk::Result<Box<dyn Transport>> {
+    let url = api_url(server, allow_plaintext)
+        .map_err(|_| SdkError::new(ErrorKind::InvalidOption, INVALID_URL))?;
+    let host = host_of(&server.origin);
+    let token = server.token.clone();
+    let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (incoming_tx, incoming_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<jcode_sdk::Result<()>>();
+    let thread_host = host.clone();
+    let spawned = std::thread::Builder::new()
+        .name("jcode-self-hosted".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(runtime) => runtime,
+                Err(_) => {
+                    let _ = ready_tx.send(Err(SdkError::new(
+                        ErrorKind::Transport,
+                        "Could not start the network worker.",
+                    )));
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let ws = match tokio::time::timeout(CONNECT_TIMEOUT, dial(url, &token, &thread_host))
+                    .await
+                {
+                    Ok(Ok(ws)) => ws,
+                    Ok(Err(error)) => {
+                        let _ = ready_tx.send(Err(error));
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = ready_tx.send(Err(SdkError::new(
+                            ErrorKind::Timeout,
+                            format!(
+                                "{} did not answer the WebSocket upgrade within {} seconds.",
+                                thread_host,
+                                CONNECT_TIMEOUT.as_secs()
+                            ),
+                        )));
+                        return;
+                    }
+                };
+                if ready_tx.send(Ok(())).is_err() {
+                    return;
+                }
+                use futures::{SinkExt, StreamExt};
+                let (mut sink, mut stream) = ws.split();
+                loop {
+                    tokio::select! {
+                        _ = stop_rx.changed() => {
+                            let _ = sink.send(Message::Close(None)).await;
+                            break;
+                        }
+                        frame = frame_rx.recv() => {
+                            let Some(text) = frame else { break };
+                            if sink.send(Message::Text(text)).await.is_err() {
+                                break;
+                            }
+                        }
+                        incoming = stream.next() => match incoming {
+                            Some(Ok(Message::Text(text))) => {
+                                if incoming_tx.send(text.into_bytes()).is_err() {
+                                    break;
+                                }
+                            }
+                            Some(Ok(Message::Ping(payload))) => {
+                                if sink.send(Message::Pong(payload)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some(Ok(Message::Pong(_))) => {}
+                            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                            Some(Ok(_)) => {}
+                        }
+                    }
+                }
+            });
+        });
+    if spawned.is_err() {
+        return Err(SdkError::new(ErrorKind::Transport, "Could not start the network worker."));
+    }
+    match ready_rx.recv_timeout(CONNECT_TIMEOUT + Duration::from_secs(2)) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            return Err(SdkError::new(
+                ErrorKind::Timeout,
+                format!("{host} did not answer in time."),
+            ));
+        }
+    }
+    let stop: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = stop_tx.send(true);
+    });
+    Ok(Box::new(WsTransport {
+        frames: frame_tx,
+        incoming: incoming_rx,
+        stop: Some(stop),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+    use std::sync::Mutex;
+
+    fn server_with(origin: &str, token: &str, dir: &str) -> Server {
+        Server {
+            origin: origin.to_string(),
+            token: token.to_string(),
+            working_dir: dir.to_string(),
+        }
+    }
+
+    struct Fixture {
+        addr: SocketAddr,
+        seen: Arc<Mutex<Vec<String>>>,
+        auth: Arc<Mutex<Option<String>>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Fixture {
+        fn origin(&self) -> String {
+            format!("http://{}/", self.addr)
+        }
+        fn join(mut self) {
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// A local WebSocket server that records the Authorization header and
+    /// answers harness API frames. No cluster, no credentials.
+    fn spawn_ws() -> Fixture {
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let auth: Arc<Mutex<Option<String>>> = Arc::default();
+        let (seen_thread, auth_thread) = (seen.clone(), auth.clone());
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                addr_tx.send(listener.local_addr().unwrap()).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let auth = auth_thread;
+                let ws = tokio_tungstenite::accept_hdr_async(stream, move |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    *auth.lock().unwrap() = request
+                        .headers()
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    Ok(response)
+                })
+                .await
+                .unwrap();
+                use futures::{SinkExt, StreamExt};
+                let (mut sink, mut stream) = ws.split();
+                while let Some(Ok(Message::Text(text))) = stream.next().await {
+                    seen_thread.lock().unwrap().push(text.clone());
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    let id = frame["id"].as_u64().unwrap_or(0);
+                    let reply = match frame["req"].as_str().unwrap_or("") {
+                        "hello" => json!({"v": 1, "reply_to": id, "ev": "hello_ok", "version": 1, "server": "fake"}),
+                        "list_sessions" => json!({"v": 1, "reply_to": id, "ev": "sessions", "sessions": []}),
+                        _ => json!({"v": 1, "reply_to": id, "ev": "ok"}),
+                    };
+                    sink.send(Message::Text(reply.to_string())).await.unwrap();
+                    if frame["req"] == "list_sessions" {
+                        break;
+                    }
+                }
+            });
+        });
+        Fixture { addr: addr_rx.recv().unwrap(), seen, auth, thread: Some(thread) }
+    }
+
+    /// An HTTP server that rejects the upgrade with a fixed status.
+    fn spawn_reject(status: u16) -> Fixture {
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let auth: Arc<Mutex<Option<String>>> = Arc::default();
+        let (seen_thread, auth_thread) = (seen.clone(), auth.clone());
+        let thread = std::thread::spawn(move || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while let Ok(1) = stream.read(&mut byte) {
+                request.push(byte[0]);
+                if request.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request).to_string();
+            seen_thread.lock().unwrap().push(text.clone());
+            *auth_thread.lock().unwrap() = text
+                .lines()
+                .find_map(|line| line.to_ascii_lowercase().strip_prefix("authorization:").map(str::trim).map(str::to_owned));
+            let _ = stream.write_all(
+                format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+            );
+            let _ = stream.flush();
+        });
+        Fixture { addr: addr_rx.recv().unwrap(), seen, auth, thread: Some(thread) }
+    }
+
+    /// A local HTTP server for `/health` and `/pair`.
+    fn spawn_http(routes: Vec<(&'static str, u16, Value)>) -> Fixture {
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let auth: Arc<Mutex<Option<String>>> = Arc::default();
+        let thread = std::thread::spawn(move || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            for _ in 0..routes.len() {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let mut body_len = 0usize;
+                let mut header_end = 0usize;
+                loop {
+                    let n = stream.read(&mut buffer).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..n]);
+                    if header_end == 0
+                        && let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = at + 4;
+                        let head = String::from_utf8_lossy(&request[..header_end]).to_string();
+                        body_len = head
+                            .lines()
+                            .find_map(|line| {
+                                let lower = line.to_ascii_lowercase();
+                                lower.strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                    }
+                    if header_end > 0 && request.len() >= header_end + body_len {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&request[..header_end.min(request.len())]).to_string();
+                let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let fallback = ("", 404u16, json!({"error": "not found"}));
+                let (_, status, body) = routes
+                    .iter()
+                    .find(|(path, _, _)| target.trim_end_matches('/') == path.trim_end_matches('/'))
+                    .unwrap_or(&fallback);
+                let payload = body.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.flush();
+            }
+        });
+        Fixture { addr: addr_rx.recv().unwrap(), seen, auth, thread: Some(thread) }
+    }
+
+    #[test]
+    fn transport_carries_one_api_frame_per_websocket_message() {
+        let fixture = spawn_ws();
+        let server = server_with(&fixture.origin(), "tok-secret", "/srv/work");
+        let transport = connect(&server).expect("transport");
+        let client = jcode_sdk::JcodeClient::connect_with(
+            transport,
+            jcode_sdk::ConnectOptions {
+                ensure_runtime: false,
+                ..Default::default()
+            },
+        )
+        .expect("hello succeeds");
+        let sessions = client.list_sessions().expect("list sessions");
+        assert!(sessions.is_empty());
+        assert_eq!(*fixture.auth.lock().unwrap(), Some("Bearer tok-secret".to_string()));
+        let seen = fixture.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        let hello: Value = serde_json::from_str(&seen[0]).unwrap();
+        assert_eq!(hello["req"], "hello");
+        let next: Value = serde_json::from_str(&seen[1]).unwrap();
+        assert_eq!(next["req"], "list_sessions");
+        for frame in &seen {
+            assert!(!frame.ends_with('\n'), "a frame must not carry a newline");
+        }
+        drop(client);
+        fixture.join();
+    }
+
+    #[test]
+    fn rejected_pairing_names_a_revoked_device() {
+        let fixture = spawn_reject(401);
+        let server = server_with(&fixture.origin(), "old-token", "/srv");
+        let error = connect(&server).err().expect("401 is an error");
+        assert_eq!(error.kind, ErrorKind::CloudAuth);
+        assert!(error.message.contains("revoked"), "{}", error.message);
+        fixture.join();
+        assert_eq!(*fixture.auth.lock().unwrap(), Some("Bearer old-token".to_string()));
+        let debug = format!("{server:?}");
+        assert!(!debug.contains("old-token"), "token leaked in Debug");
+    }
+
+    #[test]
+    fn missing_api_endpoint_is_not_an_authentication_problem() {
+        let fixture = spawn_reject(404);
+        let server = server_with(&fixture.origin(), "tok", "/srv");
+        let error = connect(&server).err().expect("404 is an error");
+        assert_eq!(error.kind, ErrorKind::StartupFailed);
+        assert!(error.message.contains("/api"), "{}", error.message);
+        fixture.join();
+    }
+
+    #[test]
+    fn unreachable_server_reports_the_network_failure() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let server = server_with(&format!("http://{addr}/"), "tok", "/srv");
+        let error = connect(&server).err().expect("closed port is an error");
+        assert_eq!(error.kind, ErrorKind::ConnectFailed);
+        assert!(error.message.contains("127.0.0.1"), "{}", error.message);
+    }
+
+    #[test]
+    fn pair_reads_the_token_and_default_folder() {
+        let fixture = spawn_http(vec![
+            ("/health", 200, json!({"status": "ok", "gateway": true, "working_dir": "/srv/home"})),
+            ("/pair", 200, json!({"token": "token-1", "working_dir": "/srv/home"})),
+        ]);
+        let server = pair_with(&fixture.origin(), "code-123", true).expect("pairing");
+        assert_eq!(server.token, "token-1");
+        assert_eq!(server.working_dir, "/srv/home");
+        assert_eq!(server.host(), format!("127.0.0.1:{}", fixture.addr.port()));
+        assert_eq!(server.origin(), fixture.origin());
+        fixture.join();
+    }
+
+    #[test]
+    fn pair_reports_the_server_refusal_text() {
+        let fixture = spawn_http(vec![
+            ("/health", 200, json!({"status": "ok", "gateway": true, "working_dir": "/srv/home"})),
+            ("/pair", 401, json!({"error": "pairing code expired"})),
+        ]);
+        let error = pair_with(&fixture.origin(), "code-123", true).expect_err("refused");
+        assert!(error.contains("pairing code expired"), "{error}");
+        fixture.join();
+    }
+
+    #[test]
+    fn pair_rejects_plain_http_in_release_builds() {
+        let error = pair_with("http://jcode.example", "code", false).expect_err("http is rejected");
+        assert!(error.contains("HTTPS"), "{error}");
+    }
+
+    #[test]
+    fn stored_pairing_round_trips_without_exposing_the_token() {
+        let server = server_with("https://jcode.example/", "secret-token", "/srv");
+        let bytes = serde_json::to_vec(&server).unwrap();
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.origin(), "https://jcode.example/");
+        assert_eq!(decoded.working_dir(), "/srv");
+        let debug = format!("{decoded:?}");
+        assert!(!debug.contains("secret-token"));
+    }
+
+    fn account() -> crate::Account {
+        crate::Account {
+            api_key: "cloud-key".into(),
+            email: Some("person@example.org".into()),
+            given_name: None,
+            name: None,
+            api_base: "https://api.jcode.sh/v1".into(),
+        }
+    }
+
+    #[test]
+    fn self_hosted_mode_wins_and_hides_cloud_features() {
+        let server = server_with("https://jcode.example/", "token", "/srv");
+        let mode = Mode::resolve(Some(account()), Some(server.clone())).unwrap();
+        assert!(mode.is_self_hosted());
+        assert!(mode.account().is_none(), "a leftover cloud account must be ignored");
+        assert_eq!(mode.server().unwrap().host(), "jcode.example");
+        assert!(!mode.shows_cloud_features());
+        assert!(!mode.voice_available(), "voice streams through a Jcode relay");
+    }
+
+    #[test]
+    fn cloud_account_keeps_cloud_features() {
+        let mode = Mode::resolve(Some(account()), None).unwrap();
+        assert!(!mode.is_self_hosted());
+        assert!(mode.shows_cloud_features());
+        assert!(mode.voice_available());
+        assert!(Mode::resolve(None, None).is_none());
+    }
+
+    #[test]
+    fn self_hosted_new_session_uses_the_server_folder() {
+        let server = server_with("https://jcode.example/", "token", "/srv/default");
+        assert_eq!(server.new_session_dir(None, false).as_deref(), Some("/srv/default"));
+        assert_eq!(
+            server.new_session_dir(Some("/srv/other".into()), false).as_deref(),
+            Some("/srv/other")
+        );
+        assert_eq!(
+            server.new_session_dir(Some("relative".into()), false).as_deref(),
+            Some("/srv/default")
+        );
+        assert_eq!(server.new_session_dir(Some("/srv/other".into()), true), None);
+    }
+
+    #[test]
+    fn self_hosted_config_uses_a_custom_ws_endpoint() {
+        let server = server_with("https://jcode.example/", "token", "/srv/default");
+        let config = config(&server);
+        assert!(matches!(config.endpoint, crate::Endpoint::Custom(_)));
+        assert_eq!(config.max_reconnect_attempts, Some(4));
+        assert_eq!(api_url(&server, false).unwrap().as_str(), "wss://jcode.example/api");
+        assert!(api_url(&server, false).unwrap().scheme() == "wss");
+        let prefixed = server_with("https://jcode.example/gateway/", "token", "/srv");
+        assert_eq!(api_url(&prefixed, false).unwrap().as_str(), "wss://jcode.example/gateway/api");
+    }
+}

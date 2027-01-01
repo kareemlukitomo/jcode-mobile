@@ -69,6 +69,8 @@ public final class AndroidServices {
     };
     private static final Object ACCOUNT_LOCK = new Object();
     private static final String ACCOUNT_KEY = "jcode.accounts.aes-gcm.v1";
+    private static final Object PAIRING_LOCK = new Object();
+    private static final String PAIRING_KEY = "jcode.selfhosted.aes-gcm.v1";
     private static final int MAX_ACCOUNT = 1024 * 1024;
     private final InlineHtmlPicker htmlPicker;
     private final InlineHtml previews;
@@ -329,6 +331,78 @@ public final class AndroidServices {
                 if (store.containsAlias(ACCOUNT_KEY)) store.deleteEntry(ACCOUNT_KEY);
                 if (store.containsAlias(ACCOUNT_KEY)) throw new java.security.KeyStoreException("Cannot remove account encryption key");
             }
+        }
+    }
+    // Self-hosted pairing: same AES-GCM scheme under its own Keystore key and
+    // file, so a cloud sign-out never removes a paired server.
+    private AtomicFile selfHostedFile() throws IOException {
+        File directory = activity.getNoBackupFilesDir();
+        if (directory == null || !directory.isDirectory()) throw new IOException("Private encrypted pairing storage is unavailable");
+        return new AtomicFile(new File(directory, "selfhosted.aesgcm"));
+    }
+    private SecretKey selfHostedKey(boolean create) throws Exception {
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (store.containsAlias(PAIRING_KEY)) return ((KeyStore.SecretKeyEntry)store.getEntry(PAIRING_KEY, null)).getSecretKey();
+        if (!create) throw new java.security.KeyStoreException("Pairing encryption key is missing");
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder(PAIRING_KEY, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).setKeySize(256).build());
+        return generator.generateKey();
+    }
+    private byte[] selfHostedAad() { return (activity.getPackageName() + ":selfhosted:v1").getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+    public byte[] selfHostedRead() throws Exception {
+        return readSelfHosted(false);
+    }
+    private byte[] readSelfHosted(boolean verifyingWrite) throws Exception {
+        synchronized (PAIRING_LOCK) {
+            AtomicFile file = selfHostedFile();
+            if (!file.getBaseFile().exists() && !new File(file.getBaseFile().getPath() + ".bak").exists()) return null;
+            byte[] blob;
+            try (FileInputStream in = file.openRead(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096];
+                for (int n; (n = in.read(buffer)) != -1;) {
+                    if (out.size() + n > MAX_ACCOUNT + 64) throw new IOException("Encrypted pairing data exceeds limit");
+                    out.write(buffer, 0, n);
+                }
+                blob = out.toByteArray();
+            }
+            if (blob.length < 29 || blob[0] != 1) throw new IOException("Invalid encrypted pairing format");
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, selfHostedKey(false), new GCMParameterSpec(128, Arrays.copyOfRange(blob, 1, 13)));
+            cipher.updateAAD(selfHostedAad());
+            return cipher.doFinal(blob, 13, blob.length - 13);
+        }
+    }
+    public void selfHostedWrite(byte[] plain) throws Exception {
+        if (plain == null || plain.length == 0 || plain.length > MAX_ACCOUNT) throw new IOException("Invalid pairing data size");
+        synchronized (PAIRING_LOCK) {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, selfHostedKey(true));
+            cipher.updateAAD(selfHostedAad());
+            byte[] encrypted = cipher.doFinal(plain), iv = cipher.getIV();
+            if (iv.length != 12) throw new java.security.GeneralSecurityException("Unsupported GCM nonce length");
+            AtomicFile file = selfHostedFile();
+            FileOutputStream out = null;
+            try {
+                out = file.startWrite();
+                out.write(1); out.write(iv); out.write(encrypted);
+                out.getFD().sync();
+                file.finishWrite(out);
+                out = null;
+                if (!Arrays.equals(readSelfHosted(true), plain)) throw new IOException("Encrypted pairing write verification failed");
+            } catch (Exception error) { if (out != null) file.failWrite(out); throw error; }
+        }
+    }
+    public void selfHostedClear() throws Exception {
+        synchronized (PAIRING_LOCK) {
+            AtomicFile file = selfHostedFile();
+            file.delete();
+            if (file.getBaseFile().exists() || new File(file.getBaseFile().getPath() + ".bak").exists()) throw new IOException("Cannot remove encrypted pairing data");
+            KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
+            if (store.containsAlias(PAIRING_KEY)) store.deleteEntry(PAIRING_KEY);
+            if (store.containsAlias(PAIRING_KEY)) throw new java.security.KeyStoreException("Cannot remove pairing encryption key");
         }
     }
     public boolean openUrl(String url) {

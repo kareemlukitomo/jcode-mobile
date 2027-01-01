@@ -12,6 +12,12 @@ impl MobileApp {
     /// forked sessions keep their own directory. Otherwise a brand-new session
     /// starts in the user's default, or the server default when unset.
     pub(super) fn new_session_dir(&self, resume: Option<&str>, explicit: Option<String>, fork_from: Option<&str>) -> Option<String> {
+        if let Some(server) = &self.server {
+            // A self-hosted server reports the folder it can open. The saved
+            // cloud default belongs to the old backend and is not reused.
+            let keep = resume.is_some() || fork_from.is_some() || self.session.requested_home;
+            return server.new_session_dir(explicit, keep);
+        }
         if explicit.is_some() {
             return explicit;
         }

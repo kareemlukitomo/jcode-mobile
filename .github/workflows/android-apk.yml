@@ -40,11 +40,11 @@ jobs:
           ref: 492e707e627cc83dde7ac4e52f6f53c6499b6e96
           persist-credentials: false
           path: jcode
-      - name: Test direct gateway without a cluster or credentials
+      - name: Test the self-hosted transport and mode switch without a cluster or credentials
         working-directory: mobile
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
-          cargo +stable test --locked -p jcode-mobile-core --lib direct_gateway::tests
+          cargo +stable test --locked -p jcode-mobile-core --lib self_hosted::tests
 
   build:
     if: github.repository == 'kareemlukitomo/jcode-mobile' && github.ref == 'refs/heads/main'
