@@ -180,5 +180,8 @@ impl SessionState {
             self.transcript.retain(|e| !replaced.contains(&e.id));
             for floor in self.prompt_echoes.raced.values_mut() { *floor = (*floor).max(cursor); }
         }
+        // A prompt written before the link died is either in this snapshot or
+        // the server never received it.
+        self.settle_send(&replaced);
     }
 }

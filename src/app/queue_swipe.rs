@@ -216,6 +216,64 @@ impl MobileApp {
             .into_any_element()
     }
 
+    /// A prompt the server never accepted. Retry sends the exact text and
+    /// media once on a live link. An unconfirmed send is never taken back.
+    pub(super) fn retry_unsent_prompt(
+        &self, id: u64, active: bool, t: &Theme, cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tab = self.active_tab;
+        let owner = self.session.session_id.clone();
+        div()
+            .id(("retry-unsent", id))
+            .debug_selector(move || format!("retry-unsent-{id}"))
+            .pl(px(8.))
+            .min_h(px(44.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(label("Not sent", t.warning, 12.).min_w_0())
+            .child(label("Retry", t.text_strong, 13.).flex_none().underline())
+            .when(active, |row| {
+                row.a11y_button("Not sent. Retry this message")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        cx.stop_propagation();
+                        if tab != app.active_tab || owner != app.session.session_id
+                            || app.is_local_chat() || !app.camera_unobstructed()
+                        {
+                            return;
+                        }
+                        app.retry_unsent(id, cx);
+                    }))
+            })
+            .into_any_element()
+    }
+
+    fn retry_unsent(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.attaching_media() || self.voice.sending() || self.phone_offline()
+            || self.session.accepting_send()
+        {
+            return;
+        }
+        if self.session.phase != jcode_mobile_core::ConnectionPhase::Connected
+            || self.session.session_id.is_none()
+        {
+            // Keep the text safe in the composer until the link is back.
+            if let Some((text, images)) = self.session.take_unsent_send(id) {
+                self.put_back(text, images, cx);
+            }
+            return;
+        }
+        let Some((text, images)) = self.session.take_unsent_send(id) else { return };
+        if text.trim().is_empty() && images.is_empty() {
+            return;
+        }
+        haptics::play(Haptic::Light);
+        self.send_prompt(text, images);
+        self.follow = true;
+        cx.notify();
+    }
+
     pub(super) fn restore_recalled_prompt(&mut self, cx: &mut Context<Self>) {
         if self.session.has_recalled_prompt() && !self.voice.sending() && self.draft_available(cx)
             && let Some((text, images)) = self.session.take_recalled_prompt() {

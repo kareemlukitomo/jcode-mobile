@@ -272,7 +272,7 @@ impl Line {
                 )
             })
         });
-        let phase = if local.is_none() && session.uploading_media() {
+        let mut phase = if local.is_none() && session.uploading_media() {
             UPLOADING.to_owned()
         } else if session.is_reasoning {
             "thinking".to_owned()
@@ -335,6 +335,12 @@ impl Line {
             && let Some(detail) = &session.status_detail
         {
             fields.push(one_line(detail));
+        }
+        // The server has not accepted this prompt yet. Do not claim the
+        // agent is working until it has the prompt.
+        if session.accepting_send() {
+            phase = "sending".to_owned();
+            fields.clear();
         }
         fields.retain(|field| !field.is_empty());
         Self {

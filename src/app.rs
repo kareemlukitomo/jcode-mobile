@@ -3882,6 +3882,34 @@ impl MobileApp {
                 .when(ready, |row| self.swipe_to_recall(row, queue_swipe::Source::Cloud(id), t, cx))
                 .into_any_element()
             }
+            Role::User if session.unsent_send(e.id) => {
+                let id = e.id;
+                let active = std::ptr::eq(session, &self.session);
+                Self::pending_card(
+                    prompt_n,
+                    "Not sent",
+                    &e.text,
+                    self.render_prompt_photos(images, t, cx),
+                    t,
+                )
+                .debug_selector(move || format!("unsent-prompt-{id}"))
+                .child(self.retry_unsent_prompt(id, active, t, cx))
+                .into_any_element()
+            }
+            // The link died before the server accepted the prompt. No retry
+            // until a fresh history snapshot says whether it arrived.
+            Role::User if session.send_unconfirmed(e.id) => {
+                let id = e.id;
+                Self::pending_card(
+                    prompt_n,
+                    "Delivery unconfirmed",
+                    &e.text,
+                    self.render_prompt_photos(images, t, cx),
+                    t,
+                )
+                .debug_selector(move || format!("unconfirmed-prompt-{id}"))
+                .into_any_element()
+            }
             Role::User => pinned_prompt::card(
                 prompt_n,
                 None,

@@ -17,6 +17,7 @@ mod cloud_activity;
 mod picker;
 pub use picker::PickerIdentity;
 mod rejected;
+mod send;
 use rejected::DirectIssue;
 pub use files::{FILE_TOO_LARGE, MAX_FILE_BYTES, validate_file_budget};
 pub(crate) use files::prepare_attachments;
@@ -1009,6 +1010,12 @@ pub struct SessionState {
     /// Direct Cloud only. These local rows are neither active queue items nor
     /// delivered prompts. Keep their media and receipt IDs through reattach.
     direct_unconfirmed: Option<HashMap<u64, DirectIssue>>,
+    /// The prompt written to the link that the server has not accepted yet.
+    awaiting_accept: Option<u64>,
+    /// The link died before acceptance. A fresh history snapshot decides.
+    checking_send: Option<u64>,
+    /// Rows the server history proved it never received, with retry text.
+    unsent_sends: HashMap<u64, String>,
     /// System notifications for the shell to post (drain after `apply`).
     pub alerts: Vec<Alert>,
     local_turn: LocalTurn,
@@ -1085,6 +1092,9 @@ impl Default for SessionState {
             pending_recall: None,
             recalled_prompts: HashMap::new(),
             direct_unconfirmed: None,
+            awaiting_accept: None,
+            checking_send: None,
+            unsent_sends: HashMap::new(),
             alerts: vec![],
             local_turn: LocalTurn::default(),
             todo_state: None,
@@ -1430,6 +1440,7 @@ impl SessionState {
                 self.transcript.push(e);
                 self.is_processing = true;
                 self.error_banner = None;
+                self.begin_send(e.id);
             }
             LocalIntent::UserQueuedInterrupt(text) => {
                 let mut e = self.entry(Role::User, text.clone());
@@ -1469,6 +1480,7 @@ impl SessionState {
                 self.is_processing = false;
                 self.is_reasoning = false;
                 self.error_banner = None;
+                self.forget_sends();
             }
             LocalIntent::Reset => {
                 let next_id = self.next_id;
@@ -1576,6 +1588,7 @@ impl SessionState {
             ConnectionPhase::Connected => self.error_banner = None,
             ConnectionPhase::Failed { reason } => {
                 self.mark_unconfirmed_interrupts();
+                self.lose_send();
                 self.error_banner = Some(reason);
                 self.local_turn = LocalTurn::default();
                 self.is_processing = false;
@@ -1585,6 +1598,7 @@ impl SessionState {
             }
             ConnectionPhase::Disconnected | ConnectionPhase::Sleeping | ConnectionPhase::Reconnecting { .. } => {
                 self.mark_unconfirmed_interrupts();
+                self.lose_send();
                 self.local_turn = LocalTurn::default();
                 self.is_processing = false;
                 self.is_reasoning = false;
@@ -1705,6 +1719,7 @@ impl SessionState {
         self.account_masked_email = None;
         self.account_usage.clear();
         self.account_usage_received = None;
+        self.forget_sends();
     }
 
     fn update_route(
@@ -1847,6 +1862,7 @@ impl SessionState {
                 self.apply_rendered_images(images);
             }
             TextDelta { text, .. } => {
+                self.accept_awaiting();
                 self.is_processing = true;
                 self.with_streaming_assistant(AssistantPhase::Text, |e| e.text.push_str(&text))
             }
@@ -1855,6 +1871,7 @@ impl SessionState {
             // update their cards in place.
             TextDone { .. } => self.finish_streaming(),
             ReasoningDelta { text, .. } => {
+                self.accept_awaiting();
                 self.is_reasoning = true;
                 self.with_streaming_assistant(AssistantPhase::Reasoning, |e| e.reasoning.push_str(&text));
             }
@@ -1971,6 +1988,9 @@ impl SessionState {
                 self.local_turn.sandbox = None;
                 self.local_turn.uploading = None;
                 self.is_processing = true;
+                if let Some(id) = self.awaiting_accept {
+                    self.accept_send(id);
+                }
                 if let Some(id) = self.local_turn.outgoing { self.record_receipt(&[id]); }
             }
             SoftInterruptInjected { session_id, client_ids, display_role, .. } => {
@@ -2187,6 +2207,14 @@ impl SessionState {
             })
             .count();
         let tail: Vec<_> = self.transcript.split_off(self.transcript.len() - tail_len);
+        // A prompt the server has not accepted stays visible: the snapshot
+        // cannot contain what it never received.
+        let held_ids = self.held_sends();
+        let held: Vec<_> = if held_ids.is_empty() {
+            Vec::new()
+        } else {
+            self.transcript.extract_if(.., |e| held_ids.contains(&e.id)).collect()
+        };
         let mut local_images = std::mem::take(&mut self.images);
         let mut local_tool_images = std::mem::take(&mut self.tool_images);
         let image_entries: HashSet<u64> = local_images.keys().copied().collect();
@@ -2343,11 +2371,12 @@ impl SessionState {
         self.carry_prompt_media(previous_base, live_from, &transcript, &mut local_images);
         self.history_len = transcript.len();
         self.measured_prefix = (transcript.len(), transcript_text_bytes(&transcript));
-        for e in tail.iter().chain(&queued) {
+        for e in held.iter().chain(tail.iter()).chain(&queued) {
             if e.tool_calls.is_empty() && let Some(photos) = local_images.remove(&e.id) {
                 self.images.insert(e.id, photos);
             }
         }
+        transcript.extend(held);
         transcript.extend(tail);
         transcript.extend(queued);
         // Prefer a snapshot's bytes for each call. If it omits them, keep the
@@ -4802,5 +4831,79 @@ mod tests {
         assert!(s.images.is_empty());
         assert_eq!(format!("{:?}", photo(5)), "SessionImage(image/jpeg, 3 bytes)");
         assert_eq!(photo(5).wire(), ("image/jpeg".into(), "/9gF".into()));
+    }
+
+    #[test]
+    fn send_delivery_sending_until_accepted() {
+        let mut s = SessionState::default();
+        s.session_id = Some(sid());
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Connected));
+        s.apply_intent(LocalIntent::UserSentMessage("hello".into()));
+        assert!(s.accepting_send());
+        let entry = s.transcript[0].id;
+        ev(&mut s, E::MessageAccepted { session_id: sid() });
+        assert!(!s.accepting_send());
+        assert!(!s.send_unconfirmed(entry));
+        assert!(!s.unsent_send(entry));
+        assert!(s.is_processing);
+    }
+
+    #[test]
+    fn send_delivery_lost_link_waits_for_history() {
+        let mut s = SessionState::default();
+        s.session_id = Some(sid());
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Connected));
+        s.apply_intent(LocalIntent::UserSentMessage("lost".into()));
+        let entry = s.transcript[0].id;
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        assert!(!s.accepting_send());
+        assert!(s.send_unconfirmed(entry), "the prompt stays pending");
+        assert!(!s.unsent_send(entry), "history has not answered yet");
+        // The snapshot has no such prompt: the server never received it.
+        ev(&mut s, E::History { session_id: sid(), messages: vec![], images: vec![] });
+        assert!(s.unsent_send(entry));
+        assert!(!s.send_unconfirmed(entry));
+        assert!(!s.is_processing);
+        assert_eq!(s.transcript.iter().find(|e| e.id == entry).map(|e| e.text.as_str()), Some("lost"));
+    }
+
+    #[test]
+    fn send_delivery_history_proves_arrival() {
+        let mut s = SessionState::default();
+        s.session_id = Some(sid());
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Connected));
+        s.apply_intent(LocalIntent::UserSentMessage("kept".into()));
+        let entry = s.transcript[0].id;
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        let messages: Vec<HistoryMessage> = serde_json::from_value(serde_json::json!([
+            {"role":"user","content":"kept"}
+        ])).unwrap();
+        ev(&mut s, E::History { session_id: sid(), messages, images: vec![] });
+        assert!(!s.unsent_send(entry));
+        assert!(!s.send_unconfirmed(entry));
+        assert!(s.transcript.iter().any(|e| e.text == "kept"));
+    }
+
+    #[test]
+    fn send_delivery_unsent_survives_and_returns_for_retry() {
+        let mut s = SessionState::default();
+        s.session_id = Some(sid());
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Connected));
+        s.apply_intent(LocalIntent::UserSentMessage("retry me".into()));
+        let entry = s.transcript[0].id;
+        s.apply(ConnectionOutput::Phase(ConnectionPhase::Reconnecting { attempt: 1 }));
+        ev(&mut s, E::History { session_id: sid(), messages: vec![], images: vec![] });
+        assert!(s.unsent_send(entry));
+        let messages: Vec<HistoryMessage> = serde_json::from_value(serde_json::json!([
+            {"role":"user","content":"other device"},
+            {"role":"assistant","content":"answer"}
+        ])).unwrap();
+        ev(&mut s, E::History { session_id: sid(), messages, images: vec![] });
+        assert!(s.unsent_send(entry), "{:?}", s.transcript);
+        assert!(s.transcript.iter().any(|e| e.id == entry && e.text == "retry me"));
+        let (text, images) = s.take_unsent_send(entry).expect("retry text");
+        assert_eq!(text, "retry me");
+        assert!(images.is_empty());
+        assert!(!s.transcript.iter().any(|e| e.id == entry));
     }
 }
