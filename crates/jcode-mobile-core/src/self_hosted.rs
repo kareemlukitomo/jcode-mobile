@@ -313,9 +313,10 @@ pub struct Listing {
 }
 
 impl Listing {
-    /// A folder that can start a session.
+    /// A folder that can start a session: it exists, is a folder and the
+    /// server can read it.
     pub fn usable(&self) -> bool {
-        self.exists && self.is_dir
+        self.exists && self.is_dir && self.error.is_none()
     }
 
     /// A sentence for the banner when the folder cannot start a session.
