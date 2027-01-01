@@ -108,18 +108,39 @@ jobs:
             mobile/target/release
             mobile/target/aarch64-linux-android/release
           key: arm64-r27d-v1-${{ hashFiles('mobile/Cargo.lock') }}
-      - name: Build and verify a signed ARM64 test APK
-        working-directory: mobile
+      - name: Restore the stable signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          (umask 077; printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jcode-mobile-release.keystore")
+          test -s "$RUNNER_TEMP/jcode-mobile-release.keystore"
+      - name: Build and verify a signed ARM64 test APK
+        working-directory: mobile
+        env:
+          ANDROID_KEYSTORE: ${{ runner.temp }}/jcode-mobile-release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_CERT_SHA256"
           mkdir -p dist
           export ANDROID_APK_OUTPUT="$PWD/dist/JcodeMobile-arm64-v8a.apk"
           export JCODE_ANDROID_BUILD="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.${GITHUB_SHA:0:8}"
           bash scripts/android-build.sh
           cd dist
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs JcodeMobile-arm64-v8a.apk
+          certs="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs JcodeMobile-arm64-v8a.apk | tee "$RUNNER_TEMP/certs")"
+          cert="$(printf '%s\n' "$certs" | awk -F': ' '/certificate SHA-256 digest/{print $2; exit}' | tr -d ':' | tr 'A-F' 'a-f')"
+          want="$(printf '%s' "$ANDROID_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')"
+          test "$cert" = "$want" || { echo "Unexpected signing certificate: $cert"; exit 1; }
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging JcodeMobile-arm64-v8a.apk > "$RUNNER_TEMP/badging"
           grep -F "package: name='org.jcode.mobile'" "$RUNNER_TEMP/badging"
+          grep -F "versionCode='$(( GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT ))'" "$RUNNER_TEMP/badging"
           grep -F "versionName='0.1.0-preview.$JCODE_ANDROID_BUILD'" "$RUNNER_TEMP/badging"
           grep -F "launchable-activity: name='org.jcode.mobile.JcodeActivity'" "$RUNNER_TEMP/badging"
           unzip -tq JcodeMobile-arm64-v8a.apk
@@ -171,4 +192,4 @@ jobs:
           gh release create "$tag" JcodeMobile-arm64-v8a.apk SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Android ARM64 preview #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
-            --notes "Unofficial Android 8+ test build for arm64-v8a. Choose Connect to self-hosted JCode from the sign-in screen. Use a verified HTTPS JCode gateway, a one-time pairing code and an absolute workspace path on the server. Add a session ID to resume. Commit $GITHUB_SHA. Each CI build uses a fresh development signing key. Switching builds may require uninstalling the previous APK, which clears its local data. Verify SHA256SUMS before installing."
+            --notes "Unofficial Android 8+ test build for arm64-v8a. Choose Connect to self-hosted JCode from the sign-in screen. Use a verified HTTPS JCode gateway, a one-time pairing code and an absolute workspace path on the server. Add a session ID to resume. Commit $GITHUB_SHA. Every CI build uses the same release signing key, so a new preview installs over the previous one and keeps local data. Verify SHA256SUMS before installing."
