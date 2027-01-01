@@ -98,7 +98,27 @@ enum HistoryContext {
     Measured(u64),
 }
 
-fn history_context(messages: &[HistoryMessage], hidden_prompts: Option<usize>) -> HistoryContext {
+/// Prompt tokens of one stored turn: the same sum the live `token_usage`
+/// event reports for this provider. Anthropic splits the cache out of the
+/// input, OpenAI counts it inside.
+fn history_prompt_tokens(stats: &jcode_sdk::api::ResponseStats, provider: &str) -> Option<u64> {
+    let input = stats.input_tokens.unwrap_or(0);
+    let cache_read = stats.cache_read_tokens.unwrap_or(0);
+    let cache_creation = stats.cache_creation_tokens.unwrap_or(0);
+    let tokens = jcode_compaction_core::effective_context_tokens_from_usage(
+        provider,
+        input,
+        cache_read,
+        cache_creation,
+    );
+    (tokens > 0).then_some(tokens)
+}
+
+fn history_context(
+    messages: &[HistoryMessage],
+    hidden_prompts: Option<usize>,
+    provider: &str,
+) -> HistoryContext {
     let mut prompts = 0usize;
     let mut last: Option<(usize, u64)> = None;
     let mut marker_after = false;
@@ -109,8 +129,7 @@ fn history_context(messages: &[HistoryMessage], hidden_prompts: Option<usize>) -
         let measured = message
             .response_stats
             .as_ref()
-            .and_then(|stats| stats.prompt_tokens)
-            .filter(|&tokens| tokens > 0);
+            .and_then(|stats| history_prompt_tokens(stats, provider));
         if let Some(tokens) = measured {
             last = Some((prompts, tokens));
             marker_after = false;
@@ -2353,7 +2372,8 @@ impl SessionState {
     ) {
         self.synced_todo_replay = None;
         let previous_base = self.hidden_user_prompts;
-        let history_context = history_context(&messages, self.hidden_user_prompts);
+        let provider = self.provider_name.clone().unwrap_or_default();
+        let history_context = history_context(&messages, self.hidden_user_prompts, &provider);
         self.hidden_user_prompts = if messages.first().is_some_and(|row| {
             row.role == "system"
                 && (row.content.starts_with("Earlier conversation compacted - ")

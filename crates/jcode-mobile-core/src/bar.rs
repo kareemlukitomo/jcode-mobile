@@ -336,7 +336,8 @@ mod tests {
     fn bar_row_two_keeps_git_and_ctx_and_cuts_the_title() {
         // A phone row: 345 points of content and 10.5 point text at 0.6em.
         let cell = 6.3;
-        let mut facts = facts(&limits());
+        let limits = limits();
+        let mut facts = facts(&limits);
         facts.model = None;
         facts.effort = None;
         facts.version = None;
@@ -363,7 +364,8 @@ mod tests {
 
     #[test]
     fn bar_title_hides_before_git_and_ctx() {
-        let mut facts = facts(&limits());
+        let limits = limits();
+        let mut facts = facts(&limits);
         facts.session = Some("A very long session title that will not fit anywhere");
         facts.git = Some("master ~1 ?2");
         facts.context = Some("ctx 1%");
