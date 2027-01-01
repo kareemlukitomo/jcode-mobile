@@ -349,7 +349,7 @@ pub(super) struct GitState {
     loading: bool,
     /// Throttle automatic composer summaries, including failed inspections.
     last_inspection: Option<std::time::Instant>,
-    snapshot: Option<GitSnapshot>,
+    pub(super) snapshot: Option<GitSnapshot>,
     error: Option<String>,
     context: Option<(u64, Option<String>, Option<String>)>,
     generation: u64,
@@ -757,13 +757,6 @@ impl MobileApp {
                 self.session.git_branch = None;
                 self.git_info.snapshot = None;
                 self.git_info.error = Some(jcode_mobile_core::git_info::NOT_A_REPOSITORY.into());
-            }
-            GitCheck::Unavailable => {
-                // An old gateway without `/git`: never show the item again.
-                self.server_git = false;
-                self.git_info.snapshot = None;
-                self.session.repo_root = None;
-                self.session.git_branch = None;
             }
             GitCheck::Revoked(text) => self.git_info.error = Some(text),
             GitCheck::Failed(text) => self.git_info.error = Some(text),

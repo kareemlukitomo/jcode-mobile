@@ -464,6 +464,9 @@ mod tests {
         // A rename or a mode change counts once per column it touches.
         let renamed = snapshot("R  old.rs -> new.rs\nMM both.rs\n", 0, 0);
         assert_eq!(bar_summary(&renamed).unwrap(), "master +2 ~1");
+        // The gateway answer for one worktree change and two new files.
+        let sample = snapshot(" M a\n?? stamp\n?? untracked", 0, 0);
+        assert_eq!(bar_summary(&sample).unwrap(), "master ~1 ?2");
         // A clean tree keeps only the branch.
         assert_eq!(bar_summary(&snapshot("", 0, 0)).unwrap(), "master");
         // A detached or unknown branch claims nothing.

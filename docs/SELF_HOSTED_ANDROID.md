@@ -97,7 +97,7 @@ A self-hosted chat shows two compact rows under the composer, above the keyboard
 
 Row 1 reads the server version, the model, the effort and the account limits as used shares, such as `5h 13%`. Row 2 reads the session title, the folder, the Git state and the context use, such as `Ctx 4%`. A value the server does not supply stays out. An empty new tab shows the bar too, as soon as the server answers.
 
-The version comes from `GET /health` and the app reads it on each connect and on each return to the foreground. The Git cell comes from `GET /git` in the terminal footer form, such as `master +1 ~1 ?1 ↑2 ↓1`. A zero count stays out. The app reads Git on attach, when a turn ends, on return to the foreground and when the sheet opens. No timer polls it.
+The version comes from `GET /health` and the app reads it on each connect and on each return to the foreground. The same reply carries the `git` flag, and the app shows the Git cell only when that flag is true. An older gateway reports no flag, so the cell stays out. A 404 answer to `GET /git` names a missing folder, not an old gateway. The Git cell comes from `GET /git` in the terminal footer form, such as `master +1 ~1 ?1 ↑2 ↓1`. A zero count stays out. The app reads Git on attach, when a turn ends, on return to the foreground and when the sheet opens. No timer polls it.
 
 Each cell is one touch target of 44 points. A tap on the model or the effort opens the model sheet, a tap on a limit sends `/usage`, a tap on the folder opens the folder sheet, a tap on the session copies the shown name and a tap on the Git state opens the changes sheet.
 

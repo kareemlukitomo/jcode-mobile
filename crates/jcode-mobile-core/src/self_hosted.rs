@@ -544,16 +544,16 @@ pub struct GitListing {
     pub truncated: bool,
 }
 
-/// Outcome of the read-only Git check for one server folder.
+/// Outcome of the read-only Git check for one server folder. An older gateway
+/// without `/git` is known from the `/health` flag, never from this answer: a
+/// missing folder also answers 404.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitCheck {
     /// The server described the folder's Git state.
     Checked(GitListing),
-    /// 404: an older gateway without `/git`. Hide the Git item.
-    Unavailable,
     /// 401 or 403: the pairing is missing, unknown or revoked.
     Revoked(String),
-    /// The check did not complete.
+    /// The check did not complete. A 404 names a folder the server lacks.
     Failed(String),
 }
 
@@ -598,7 +598,14 @@ fn check_git_with(server: &Server, path: &str, allow_plaintext: bool) -> GitChec
         401 | 403 => GitCheck::Revoked(format!(
             "{host} rejected this device's pairing. Pair again with a new one-time code."
         )),
-        404 => GitCheck::Unavailable,
+        404 => GitCheck::Failed(
+            data["error"]
+                .as_str()
+                .map(str::trim)
+                .filter(|error| !error.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{host} has no folder {path}.")),
+        ),
         _ => GitCheck::Failed(format!("{host} answered /git with HTTP {status}.")),
     }
 }
@@ -1344,6 +1351,8 @@ mod tests {
                 assert_eq!(listing.ahead, 2);
                 assert_eq!(listing.behind, 1);
                 assert!(listing.status.contains("?? notes.txt"));
+                // The worktree column starts with a space and must keep it.
+                assert!(listing.status.starts_with(" M src/main.rs"), "{:?}", listing.status);
             }
             other => panic!("expected a git listing, got {other:?}"),
         }
@@ -1355,10 +1364,22 @@ mod tests {
     }
 
     #[test]
-    fn git_check_hides_the_item_on_an_old_gateway_and_names_a_revoked_pairing() {
-        let fixture = spawn_http(vec![("/git", 404, json!({"error": "not found"}))]);
+    fn git_check_names_a_missing_folder_and_a_revoked_pairing() {
+        // A missing folder answers 404 with an error text. The pairing stays.
+        let fixture = spawn_http(vec![("/git", 404, json!({"error": "no such folder"}))]);
         let server = server_with(&fixture.origin(), "token-g", "/srv/home");
-        assert_eq!(check_git_with(&server, "/srv/home", true), GitCheck::Unavailable);
+        match check_git_with(&server, "/srv/gone", true) {
+            GitCheck::Failed(text) => assert_eq!(text, "no such folder"),
+            other => panic!("expected a missing folder, got {other:?}"),
+        }
+        fixture.join();
+
+        let fixture = spawn_http(vec![("/git", 404, json!({}))]);
+        let server = server_with(&fixture.origin(), "token-g", "/srv/home");
+        match check_git_with(&server, "/srv/gone", true) {
+            GitCheck::Failed(text) => assert!(text.contains("/srv/gone"), "{text}"),
+            other => panic!("expected a missing folder, got {other:?}"),
+        }
         fixture.join();
 
         let fixture = spawn_http(vec![("/git", 401, json!({"error": "unauthorized"}))]);
