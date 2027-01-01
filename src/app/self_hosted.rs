@@ -74,7 +74,12 @@ impl MobileApp {
                 match result {
                     FolderCheck::Checked(listing) => {
                         if let Some(problem) = listing.problem(&asked) {
-                            this.server_browse.error = Some(problem);
+                            this.server_browse.error = Some(if asked.is_empty() {
+                                "The server has no usable default folder. Type a path and tap Go."
+                                    .into()
+                            } else {
+                                problem
+                            });
                         } else {
                             this.server_browse.path = listing.path.clone();
                             this.server_browse.parent = listing.parent.clone();
