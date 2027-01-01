@@ -102,14 +102,11 @@ enum HistoryContext {
 /// event reports for this provider. Anthropic splits the cache out of the
 /// input, OpenAI counts it inside.
 fn history_prompt_tokens(stats: &jcode_sdk::api::ResponseStats, provider: &str) -> Option<u64> {
-    let input = stats.input_tokens.unwrap_or(0);
-    let cache_read = stats.cache_read_tokens.unwrap_or(0);
-    let cache_creation = stats.cache_creation_tokens.unwrap_or(0);
     let tokens = jcode_compaction_core::effective_context_tokens_from_usage(
         provider,
-        input,
-        cache_read,
-        cache_creation,
+        stats.input_tokens.unwrap_or(0),
+        stats.cache_read_tokens,
+        stats.cache_creation_tokens,
     );
     (tokens > 0).then_some(tokens)
 }
