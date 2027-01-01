@@ -9,7 +9,8 @@ use crate::labels::pretty_model;
 use jcode_mobile_core::bar::{self, Action, CELL_GAP, Facts, HIT_PAD, Tone};
 
 /// Each row is one text line with a little padding. Two rows together stay
-/// under 48 points including the composer padding.
+/// under 48 points including the composer padding. A larger text size grows
+/// the band so the glyphs never clip.
 const ROW_HEIGHT: f32 = 22.;
 
 impl MobileApp {
@@ -94,7 +95,9 @@ impl MobileApp {
             context: context.as_ref().map(|(text, _)| text.as_str()),
         };
         let content = (self.content_width() - 24.).max(0.);
-        let cell = f32::from(crate::system::fs(super::composer_context::FONT_SIZE)) * 0.6;
+        let em = f32::from(crate::system::fs(super::composer_context::FONT_SIZE));
+        let row_height = ROW_HEIGHT.max(em * 1.6);
+        let cell = em * 0.6;
         let rows = bar::fit(bar::build(&facts), content, cell);
         let ink = super::session_facts::Ink::new(t, None);
         // Amber and red must stay readable on a light background. The theme
@@ -118,6 +121,13 @@ impl MobileApp {
             .min_w_0()
             .w_full()
             .px(px(12.));
+        // The question takes the two rows the bar already has, so the chat
+        // never moves while it is open.
+        if self.bar_confirm {
+            return column
+                .child(self.render_compact_question(busy, row_height, t, cx))
+                .into_any_element();
+        }
         let mut nth = 0usize;
         for (row_index, row) in rows.into_iter().enumerate() {
             if row.cells.is_empty() {
@@ -133,7 +143,7 @@ impl MobileApp {
                 .items_center()
                 .min_w_0()
                 .w_full()
-                .h(px(ROW_HEIGHT + HIT_PAD))
+                .h(px(row_height + HIT_PAD))
                 .when(row_index == 0, |d| d.mt(px(-HIT_PAD)))
                 .when(row_index > 0, |d| d.mb(px(-HIT_PAD)))
                 .gap(px(CELL_GAP))
@@ -180,17 +190,18 @@ impl MobileApp {
             }
             column = column.child(line);
         }
-        // The question covers the two rows instead of pushing the chat up, so
-        // the reader does not move while it is open. It paints last.
-        if self.bar_confirm {
-            column = column.child(self.render_compact_confirm(busy, t, cx));
-        }
         column.into_any_element()
     }
 
-    /// The compaction question. It covers the two bar rows while it is open,
-    /// so a tap on the context never compacts at once and the chat never moves.
-    fn render_compact_confirm(&self, busy: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The compaction question in the two rows the bar already has: the
+    /// question on row 1 and the two answers on row 2. Nothing moves.
+    fn render_compact_question(
+        &self,
+        busy: bool,
+        row_height: f32,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let button = |id: &'static str, text: &'static str, strong: bool, t: &Theme| {
             div()
                 .id(id)
@@ -198,51 +209,57 @@ impl MobileApp {
                 .a11y_button(text)
                 .flex_1()
                 .min_w_0()
-                .h(px(32.))
+                .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
-                .ink_border(999., if strong { t.border_focus } else { t.text_muted })
+                .rounded(px(8.))
+                .ink_border(8., if strong { t.border_focus } else { t.text_muted })
                 .cursor_pointer()
                 .child(label(text, if strong { t.text_strong } else { t.text_secondary }, 12.))
         };
         div()
             .id("bar-compact-confirm")
             .debug_selector(|| "bar-compact-confirm".into())
-            .absolute()
-            .left(px(12.))
-            .right(px(12.))
-            .bottom(px(2.))
-            .h(px(2. * COMPOSER_BUTTON_SIZE))
             .flex()
             .flex_col()
-            .justify_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .rounded(px(14.))
-            .bg(t.raised)
-            .ink_border(14., t.text_muted)
+            .flex_none()
+            .min_w_0()
+            .w_full()
             .child(
-                label(
-                    if busy {
-                        "A turn is running. Compact when it ends?"
-                    } else {
-                        "Compact this session?"
-                    },
-                    t.text_strong,
-                    12.5,
-                )
-                .w_full()
-                .text_center()
-                .min_w_0(),
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .w_full()
+                    .h(px(row_height + HIT_PAD))
+                    .mt(px(-HIT_PAD))
+                    .pt(px(HIT_PAD))
+                    .child(
+                        label(
+                            if busy {
+                                "A turn is running. Compact when it ends?"
+                            } else {
+                                "Compact this session?"
+                            },
+                            t.text_strong,
+                            12.,
+                        )
+                        .min_w_0()
+                        .truncate()
+                        .w_full(),
+                    ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(CELL_GAP))
+                    .min_w_0()
                     .w_full()
+                    .h(px(row_height + HIT_PAD))
+                    .mb(px(-HIT_PAD))
+                    .pb(px(HIT_PAD))
                     .child(button("bar-compact-cancel", "Cancel", false, t).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.bar_confirm = false;
