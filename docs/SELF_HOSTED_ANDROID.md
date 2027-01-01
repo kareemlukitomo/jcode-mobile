@@ -53,3 +53,14 @@ ANDROID_RUST_BUILDER=cargo ANDROID_ABIS=arm64-v8a ANDROID_PROFILE=release \
 ```
 
 The tests use local fixtures. A passing CI run does not verify your ingress, physical phone or server.
+
+## Checks on the phone
+
+Run these checks on the signed preview build with a live gateway. Report the build tag with the result.
+
+1. Open a new empty tab and tap the folder label in the composer. Make sure that the sheet shows the server folder, its parent and its subfolders.
+2. Tap a subfolder and then Use this folder. Make sure that the tab starts there and that the composer label changes.
+3. Type a missing path and tap Go. Make sure that the banner and the toast show "The server has no folder <path>." and that no session starts.
+4. Revoke the device on the server during a chat. Make sure that the banner shows "Server disconnected" and that the pairing text names the host and asks for a new one-time code.
+5. Turn airplane mode on and then off. Make sure that the banner shows "Reconnecting to server" and that the chat resumes with the draft intact.
+6. Stop the gateway during a reconnect. Make sure that the banner names the unreachable host and does not mention Cloud.
