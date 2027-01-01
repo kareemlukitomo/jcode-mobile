@@ -54,6 +54,18 @@ ANDROID_RUST_BUILDER=cargo ANDROID_ABIS=arm64-v8a ANDROID_PROFILE=release \
 
 The tests use local fixtures. A passing CI run does not verify your ingress, physical phone or server.
 
+## When the link dies
+
+The app keeps its own heartbeat on the `/api` socket. It sends a ping every 20 seconds and expects a frame within 10 seconds of that ping. If the last received frame is older than 10 seconds, the app pings before it writes the next request. The app also pings when it returns to the foreground. A ping without an answer ends the socket, and the SDK opens a new one.
+
+A prompt stays visible until the server shows it. The pending row has three states:
+
+1. `Sending` from the tap until the server accepts the prompt. An acceptance reply (`message_accepted`), a text delta or a reasoning delta counts as acceptance.
+2. `Not sent` with a `Retry` control when the link died and the server did not accept the prompt. The text stays in the tab for a later retry.
+3. `Delivery unconfirmed` when the socket closed after the server may have taken the prompt. The next history reply replaces the row with the server copy.
+
+When the server reloads the session during a turn, it sends `session_recovery`. The app shows the reconnect notice and sends the `continuation_message` as a hidden system reminder after the tab connects. The agent continues the interrupted turn without a new user row.
+
 ## Checks on the phone
 
 Run these checks on the signed preview build with a live gateway. Report the build tag with the result.
@@ -64,3 +76,7 @@ Run these checks on the signed preview build with a live gateway. Report the bui
 4. Revoke the device on the server during a chat. Make sure that the banner shows "Server disconnected" and that the pairing text names the host and asks for a new one-time code.
 5. Turn airplane mode on and then off. Make sure that the banner shows "Reconnecting to server" and that the chat resumes with the draft intact.
 6. Stop the gateway during a reconnect. Make sure that the banner names the unreachable host and does not mention Cloud.
+7. Send a prompt to a working gateway. Make sure that the pending row reads "Sending" and then shows the answer.
+8. Turn airplane mode on, send a prompt, and turn airplane mode off. Make sure that the row reads "Not sent" and that Retry sends it.
+9. Restart the gateway during a turn. Make sure that the notice appears and that the turn continues without a new user row.
+10. Leave a chat quiet for 30 seconds, then send a prompt. Make sure that the prompt arrives on the first try.
