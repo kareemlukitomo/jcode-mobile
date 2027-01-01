@@ -368,14 +368,15 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeQr(
     _: JObject,
     request: i64,
     status: i32,
-    bytes: JByteArray,
+    bytes: JObject,
 ) {
     // A picture is at most 24 MiB. Reject anything larger before copying it.
     const MAX_PICTURE: usize = 24 * 1024 * 1024;
     let bytes = if status == 0 && !bytes.is_null() {
-        match env.get_array_length(&bytes) {
+        let array = JByteArray::from(bytes);
+        match env.get_array_length(&array) {
             Ok(length) if length > 0 && (length as usize) <= MAX_PICTURE => {
-                env.convert_byte_array(&bytes).ok()
+                env.convert_byte_array(&array).ok()
             }
             _ => None,
         }

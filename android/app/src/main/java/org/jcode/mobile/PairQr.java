@@ -40,19 +40,14 @@ final class PairQr {
 
     /** A screenshot from the gallery. Uses the system photo picker on Android 13 and newer. */
     boolean pick(long id) {
-        Intent intent;
-        if (Build.VERSION.SDK_INT >= 33) {
-            intent = new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
-            if (intent.resolveActivity(activity.getPackageManager()) == null) intent = documentIntent();
-        } else {
-            intent = documentIntent();
+        // Package visibility can hide an activity from resolveActivity, so try
+        // the newer picker and fall back when it cannot be started.
+        if (Build.VERSION.SDK_INT >= 33
+                && launch(id, new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"))) {
+            return true;
         }
-        if (intent.resolveActivity(activity.getPackageManager()) == null) return false;
-        return launch(id, intent);
-    }
-
-    private static Intent documentIntent() {
-        return new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+        return launch(id, new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                .addCategory(Intent.CATEGORY_OPENABLE));
     }
 
     /** One photo from the system camera app, into a private cache file. */

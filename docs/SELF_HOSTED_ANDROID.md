@@ -9,8 +9,12 @@ Every CI build is signed with the same release key, so a new preview installs ov
 1. Run a JCode server that serves the gateway: `GET /health`, `POST /pair` and `WSS /api`. The gateway is the same harness API as `jcode api --stdio`.
 2. Check `curl -fsS https://host.example.org/health` from an authorized network. Expect JSON with `status` equal to `ok` and a `working_dir` that is an absolute folder on the server.
 3. Generate a short-lived pairing code on the server, with `jcode pair` or `/remote pair` in the TUI.
-4. On the signed-out screen tap **Connect to self-hosted JCode**. Enter the HTTPS server address (for example `https://host.example.org`) and the pairing code. Tap **Pair and connect**. The card accepts a trailing path prefix, so `https://host.example.org/jcode` uses `/jcode/health`, `/jcode/pair` and `wss://host.example.org/jcode/api`.
-5. The app stores the device token encrypted with an Android Keystore key and opens the normal chat screen. The server default `working_dir` becomes the folder of a new session. Choose another absolute folder with the composer location label.
+4. Optionally print the pairing QR code in the pod with `jcode-pair`, or save it as a picture with `jcode-pair --png FILE`. The code holds the link `jcode://pair?host=<host>&port=<port>&code=<code>`.
+5. On the signed-out screen tap **Connect to self-hosted JCode**. Enter the HTTPS server address (for example `https://host.example.org`) and the pairing code. Tap **Pair and connect**. The card accepts a trailing path prefix, so `https://host.example.org/jcode` uses `/jcode/health`, `/jcode/pair` and `wss://host.example.org/jcode/api`.
+6. Or tap **Load QR image** to choose a screenshot of the QR code from the gallery, or **Scan QR code** to take a photo of it with the camera app. The phone decodes the QR code itself, with no network request and no Google Play services. The app fills the address and the code fields, shows the server host and waits. Check the host, then tap **Pair and connect** to send the pairing request.
+7. A `jcode://pair` link from another app opens the same screen with the same fields and the same confirmation. Nothing is sent until **Pair and connect** is tapped.
+8. The pairing code works once and lasts five minutes. When the server refuses the code, the banner reads "The pairing code is wrong, used or expired. Run jcode-pair on the server for a new code." A picture without a QR code, or a QR code for something else, is reported in the banner and no request is sent.
+9. The app stores the device token encrypted with an Android Keystore key and opens the normal chat screen. The server default `working_dir` becomes the folder of a new session. Choose another absolute folder with the composer location label.
 
 The token is never logged and never placed in a URL. It travels only in the `Authorization: Bearer` header of the WebSocket upgrade. Certificate validation uses only bundled roots. Access to the agent can allow tool execution; use a dedicated workspace.
 
@@ -52,7 +56,7 @@ ANDROID_RUST_BUILDER=cargo ANDROID_ABIS=arm64-v8a ANDROID_PROFILE=release \
   bash scripts/android-build.sh
 ```
 
-The tests use local fixtures. A passing CI run does not verify your ingress, physical phone or server.
+The tests use local fixtures, including QR codes that `qrencode` printed. The QR decoder in `crates/jcode-mobile-core/src/qr_decode.rs` runs on the phone: the local threshold, the finder and alignment patterns, the perspective sampling, the format and version information, the Reed-Solomon correction and the data segments. A passing CI run does not verify your ingress, physical phone or server.
 
 ## When the link dies
 
@@ -91,15 +95,21 @@ The sheet lists the current route first, then up to four recently used routes fr
 
 Run these checks on the signed preview build with a live gateway. Report the build tag with the result.
 
-1. Open a new empty tab and tap the folder label in the composer. Make sure that the sheet shows the server folder, its parent and its subfolders.
-2. Tap a subfolder and then Use this folder. Make sure that the tab starts there and that the composer label changes.
-3. Type a missing path and tap Go. Make sure that the banner and the toast show "The server has no folder <path>." and that no session starts.
-4. Revoke the device on the server during a chat. Make sure that the banner shows "Server disconnected" and that the pairing text names the host and asks for a new one-time code.
-5. Turn airplane mode on and then off. Make sure that the banner shows "Reconnecting to server" and that the chat resumes with the draft intact.
-6. Stop the gateway during a reconnect. Make sure that the banner names the unreachable host and does not mention Cloud.
-7. Send a prompt to a working gateway. Make sure that the pending row reads "Sending" and then shows the answer.
-8. Turn airplane mode on, send a prompt, and turn airplane mode off. Make sure that the row reads "Not sent" and that Retry sends it.
-9. Restart the gateway during a turn. Make sure that the notice appears and that the turn continues without a new user row.
-10. Leave a chat quiet for 30 seconds, then send a prompt. Make sure that the prompt arrives on the first try.
-11. Restart the gateway and wait until it answers again. Make sure that the banner reads "Reconnecting to server" the whole time, that no error box appears and that the chat returns by itself.
-12. Tap the "Reconnecting to server" banner while the server is down. Make sure that the banner shows a new attempt at once.
+1. Run `jcode-pair --png /tmp/pair.png` in the pod and copy the picture to the phone. On the signed-out screen tap **Connect to self-hosted JCode**, then **Load QR image** and choose the picture. Make sure that the address and the code fields fill in, that the banner shows the server host and asks for confirmation, and that no chat opens before **Pair and connect** is tapped.
+2. Tap **Scan QR code** and photograph the QR code from `jcode-pair`. Make sure that the camera opens only after this tap and that the fields fill in from the photo.
+3. Load a picture without a QR code, and a QR code for a web address. Make sure that each shows its own message and that no pairing request is sent.
+4. Use the same QR code twice. Make sure that the second try shows "The pairing code is wrong, used or expired. Run jcode-pair on the server for a new code."
+5. Open a `jcode://pair` link with the fields already filled in. Make sure that nothing is sent until **Pair and connect** is tapped.
+6. Enter the address and code by hand and tap **Pair and connect**. Make sure that manual pairing still works.
+7. Open a new empty tab and tap the folder label in the composer. Make sure that the sheet shows the server folder, its parent and its subfolders.
+8. Tap a subfolder and then Use this folder. Make sure that the tab starts there and that the composer label changes.
+9. Type a missing path and tap Go. Make sure that the banner and the toast show "The server has no folder <path>." and that no session starts.
+10. Revoke the device on the server during a chat. Make sure that the banner shows "Server disconnected" and that the pairing text names the host and asks for a new one-time code.
+11. Turn airplane mode on and then off. Make sure that the banner shows "Reconnecting to server" and that the chat resumes with the draft intact.
+12. Stop the gateway during a reconnect. Make sure that the banner names the unreachable host and does not mention Cloud.
+13. Send a prompt to a working gateway. Make sure that the pending row reads "Sending" and then shows the answer.
+14. Turn airplane mode on, send a prompt, and turn airplane mode off. Make sure that the row reads "Not sent" and that Retry sends it.
+15. Restart the gateway during a turn. Make sure that the notice appears and that the turn continues without a new user row.
+16. Leave a chat quiet for 30 seconds, then send a prompt. Make sure that the prompt arrives on the first try.
+17. Restart the gateway and wait until it answers again. Make sure that the banner reads "Reconnecting to server" the whole time, that no error box appears and that the chat returns by itself.
+18. Tap the "Reconnecting to server" banner while the server is down. Make sure that the banner shows a new attempt at once.
