@@ -231,6 +231,8 @@ pub struct MobileApp {
     /// Background tabs, in tab order alongside the active one (see `tab_order`).
     parked: Vec<ParkedTab>,
     startup_cloud_seeded: bool,
+    /// Self-hosted sessions that were open at last use, newest first.
+    startup_open_tabs: Vec<String>,
     /// Tab ids in display order (includes `active_tab`).
     tab_order: Vec<u64>,
     /// Selection motion on the live header only, never on projected panels.
@@ -503,6 +505,7 @@ impl MobileApp {
             next_tab: 1,
             parked: Vec::new(),
             startup_cloud_seeded: false,
+            startup_open_tabs: Vec::new(),
             tab_order: vec![0],
             tab_motion: Default::default(),
             transcript_scroll: ScrollHandle::new(),
@@ -2147,7 +2150,7 @@ fn orb_row(text: impl Into<SharedString>, color: Hsla) -> gpui::Div {
 }
 
 fn spinner_glyph(step: usize) -> &'static str {
-    ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][step % 8]
+    ["|", "/", "-", "\\"][step % 4]
 }
 
 impl MobileApp {
@@ -2453,9 +2456,10 @@ impl MobileApp {
         const LEFT: f32 = 10.;
         const RIGHT: f32 = 2.;
         const ADD: f32 = 44.;
+        const MENU: f32 = 34.;
         const BAR_CENTER: f32 = 21.; // Centre above the focus underline.
         const BAR_HEIGHT: f32 = 24.;
-        let viewport = (self.content_width() - LEFT - RIGHT - ADD).max(40.);
+        let viewport = (self.content_width() - LEFT - RIGHT - ADD - MENU).max(40.);
         let live = tab == self.active_tab;
         let number = self.tab_workspace(tab).number();
         let digits = (number.ilog10() + 1) as f32;
@@ -2589,6 +2593,34 @@ impl MobileApp {
             .pr(px(RIGHT))
             .h(px(48.))
             .bg(t.background)
+            // A visible way into the drawer, beside the edge swipe.
+            .child(
+                div()
+                    .id("open-drawer")
+                    .debug_selector(move || if overview { "map-open-drawer" } else { "open-drawer" }.into())
+                    .a11y_button("Sessions and settings")
+                    .flex_none()
+                    .w(px(MENU))
+                    .h(px(44.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .active(|s| s.bg(t.surface))
+                    .child(div().w(px(15.)).h(px(1.5)).rounded_full().bg(t.text_strong))
+                    .child(div().w(px(15.)).h(px(1.5)).rounded_full().bg(t.text_strong))
+                    .child(div().w(px(15.)).h(px(1.5)).rounded_full().bg(t.text_strong))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if overview {
+                            if !this.map.interactive() { return; }
+                            this.map.set_open(false);
+                        }
+                        this.show_drawer(cx);
+                    })),
+            )
             .child(strip)
             .child(
                 div()
@@ -3478,7 +3510,7 @@ impl MobileApp {
                 let note = goal.feedback_loop.as_deref()?.trim();
                 let lane = goal.group.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 let prefix = lane.map(|name| format!("{name} · ")).unwrap_or_default();
-                (!note.is_empty()).then(|| label(format!("{prefix}↻ {note}"), t.text_secondary, 11.))
+                (!note.is_empty()).then(|| label(format!("{prefix}· {note}"), t.text_secondary, 11.))
             }))
         });
         // A preview must show the same part of a tall board without mutating
@@ -4386,7 +4418,7 @@ impl MobileApp {
                         } else {
                             round_button(
                                 "send",
-                                if sleeping && !has_text { "↻" } else { "↑" },
+                                "↑",
                                 t.text_strong,
                                 send_enabled,
                                 t,

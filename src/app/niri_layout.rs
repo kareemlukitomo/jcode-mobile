@@ -117,9 +117,33 @@ impl MobileApp {
         if let Some(account) = &self.account {
             self.synced.layout.history = PrefsStore::default_location().load_tabs(account);
         } else if let Some(server) = &self.server {
-            self.synced.layout.history =
-                PrefsStore::default_location().load_local_tabs(server.origin());
+            let tabs = PrefsStore::default_location().load_local_tabs(server.origin());
+            self.synced.layout.history = tabs.history;
+            self.startup_open_tabs = tabs.open;
         }
+    }
+
+    /// Sessions open now, active tab first. A self-hosted server restores
+    /// only these, never every recent conversation.
+    fn open_tab_sessions(&self) -> Vec<String> {
+        const MOST: usize = 5;
+        let mut ids = Vec::new();
+        if let Some(id) = self.session.session_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            ids.push(id.to_string());
+        }
+        for &tab in &self.tab_order {
+            if tab == self.active_tab {
+                continue;
+            }
+            if let Some(id) = self.tab_session(tab).and_then(|s| s.session_id.as_deref())
+                && !id.trim().is_empty()
+                && !ids.iter().any(|seen| seen == id)
+            {
+                ids.push(id.to_string());
+            }
+        }
+        ids.truncate(MOST);
+        ids
     }
 
     pub(super) fn save_tab_history(&self) {
@@ -129,8 +153,11 @@ impl MobileApp {
         if let Some(account) = &self.account {
             let _ = PrefsStore::default_location().save_tabs(account, &self.synced.layout.history);
         } else if let Some(server) = &self.server {
-            let _ = PrefsStore::default_location()
-                .save_local_tabs(server.origin(), &self.synced.layout.history);
+            let tabs = jcode_mobile_core::prefs::LocalTabs {
+                history: self.synced.layout.history.clone(),
+                open: self.open_tab_sessions(),
+            };
+            let _ = PrefsStore::default_location().save_local_tabs(server.origin(), &tabs);
         }
     }
 

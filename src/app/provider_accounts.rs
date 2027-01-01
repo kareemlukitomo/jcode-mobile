@@ -846,7 +846,7 @@ fn marked_account_row(
                 .child(label(format!("{}% left", window.left_pct), tint, 11.5).flex_none())
                 .when_some(window.resets_at_ms, |d, ms| {
                     d.child(
-                        label(format!("↻ {}", remaining(now, ms)), t.text_secondary, 10.5)
+                        label(format!("○ {}", remaining(now, ms)), t.text_secondary, 10.5)
                             .flex_none(),
                     )
                 }),

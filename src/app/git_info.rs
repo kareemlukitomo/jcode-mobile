@@ -902,7 +902,7 @@ impl MobileApp {
                     this.git_info.open = false;
                     cx.notify();
                 }))
-                .child(label("✕", t.text_secondary, 15.)),
+                .child(label("×", t.text_secondary, 15.)),
             );
 
         let body = div()

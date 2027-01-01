@@ -113,7 +113,7 @@ fn transcript_notice_compact_labels_prioritize_task_file_and_agent_identity() {
     let file = "⚠ File activity: /workspace/src/renderer.rs — same file — fox edited it — intent: Preserve images";
     let notice = parse(file, false).unwrap();
     assert_eq!(notice.title, "renderer.rs · Preserve images");
-    assert_eq!(notice.glyph, "▤");
+    assert_eq!(notice.glyph, "·");
     assert_eq!(notice.detail, file);
     let agent = "Agent otter finished their work and is ready for more.\n\nLane plan:\ncomplete\n\nFinal response:\nDone";
     assert_eq!(parse(agent, false).unwrap().title, "otter · done");

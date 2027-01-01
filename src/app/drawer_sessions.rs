@@ -239,8 +239,8 @@ impl Row<'_> {
                 Mark::Cancelled => ("✗", 0xbe6973),
                 Mark::SelfActive => ("●", 0xffc864),
                 Mark::Active => ("●", 0x6ea0f5),
-                Mark::Blocked => ("⊘", 0xe1a55a),
-                Mark::CompletelyBlocked => ("✋", 0xe1a55a),
+                Mark::Blocked => ("×", 0xe1a55a),
+                Mark::CompletelyBlocked => ("×", 0xe1a55a),
                 Mark::Open => ("○", 0x858594),
             };
             label(glyph, gpui::rgb(color).into(), 10.5).flex_none()

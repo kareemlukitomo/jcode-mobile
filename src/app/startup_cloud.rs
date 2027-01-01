@@ -11,6 +11,20 @@ impl MobileApp {
         if std::mem::replace(&mut self.startup_cloud_seeded, true) {
             return;
         }
+        // A self-hosted server brings back only the tabs that were open at
+        // last use, never every recent conversation on that server.
+        if self.self_hosted() {
+            for id in std::mem::take(&mut self.startup_open_tabs) {
+                let Some(s) = sessions.iter().find(|s| s.session_id == id) else { continue };
+                let mut state = SessionState::default();
+                state.session_id = Some(s.session_id.clone());
+                state.session_title = Some(sidebar::session_title(s));
+                state.stored_transcript_bytes = s.transcript_bytes.unwrap_or_default();
+                state.working_dir = s.working_dir.clone();
+                self.seed_startup_tab(state, cx);
+            }
+            return;
+        }
         for s in recent(sessions, sidebar::now_ms()) {
             let mut state = SessionState::default();
             state.session_id = Some(s.session_id.clone());

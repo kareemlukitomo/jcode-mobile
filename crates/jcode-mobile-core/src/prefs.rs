@@ -67,6 +67,17 @@ pub fn normalize_dir(dir: &str) -> Option<String> {
     Some(if trimmed.is_empty() { "/".into() } else { trimmed.into() })
 }
 
+/// Tabs of one self-hosted server on this device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalTabs {
+    #[serde(default)]
+    pub history: TabHistory,
+    /// Sessions that were open at last use, newest first. Only these come
+    /// back after a restart.
+    #[serde(default)]
+    pub open: Vec<String>,
+}
+
 pub struct PrefsStore {
     path: PathBuf,
 }
@@ -130,21 +141,21 @@ impl PrefsStore {
     // A self-hosted server has no account. Keep its tabs beside the account
     // file, keyed by the server origin so a second server starts empty.
     fn local_tabs(&self) -> Self {
-        Self::new(self.path.with_file_name("tabs-local.json"))
+        Self::new(self.path.with_file_name("tabs-local-v2.json"))
     }
 
-    fn all_local_tabs(&self) -> std::collections::BTreeMap<String, TabHistory> {
+    fn all_local_tabs(&self) -> std::collections::BTreeMap<String, LocalTabs> {
         std::fs::read(self.local_tabs().path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
 
-    pub fn load_local_tabs(&self, origin: &str) -> TabHistory {
+    pub fn load_local_tabs(&self, origin: &str) -> LocalTabs {
         self.all_local_tabs().remove(origin).unwrap_or_default()
     }
 
-    pub fn save_local_tabs(&self, origin: &str, tabs: &TabHistory) -> std::io::Result<()> {
+    pub fn save_local_tabs(&self, origin: &str, tabs: &LocalTabs) -> std::io::Result<()> {
         let mut all = self.all_local_tabs();
         if !all.contains_key(origin) && all.len() >= 8 {
             // Keep the record bounded. Serve the oldest server first.
@@ -344,18 +355,19 @@ mod tests {
         let (s, dir) = store();
         let origin = "https://jcode.example.org/";
         let mut tabs = s.load_local_tabs(origin);
-        assert_eq!(tabs, TabHistory::default());
-        tabs.select(Tab::Cloud("chat-1".into()), 123);
-        tabs.dismiss("chat-2".into(), 120);
+        assert_eq!(tabs, LocalTabs::default());
+        tabs.history.select(Tab::Cloud("chat-1".into()), 123);
+        tabs.history.dismiss("chat-2".into(), 120);
+        tabs.open = vec!["chat-1".into(), "chat-3".into()];
         s.save_local_tabs(origin, &tabs).unwrap();
         let reopened = PrefsStore::new(s.path.clone());
         assert_eq!(reopened.load_local_tabs(origin), tabs);
-        assert_eq!(reopened.load_local_tabs("https://other.example.org/"), TabHistory::default());
+        assert_eq!(reopened.load_local_tabs("https://other.example.org/"), LocalTabs::default());
         assert!(!std::fs::read_to_string(s.local_tabs().path).unwrap().contains("token"));
         reopened.forget_local_tabs(origin);
-        assert_eq!(reopened.load_local_tabs(origin), TabHistory::default());
+        assert_eq!(reopened.load_local_tabs(origin), LocalTabs::default());
         std::fs::write(s.local_tabs().path, "broken").unwrap();
-        assert_eq!(reopened.load_local_tabs(origin), TabHistory::default());
+        assert_eq!(reopened.load_local_tabs(origin), LocalTabs::default());
         let _ = std::fs::remove_dir_all(dir);
     }
 

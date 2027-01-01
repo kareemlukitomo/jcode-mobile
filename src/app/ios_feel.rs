@@ -1535,7 +1535,7 @@ impl MobileApp {
                     .flex()
                     .flex_col()
                     .when_some(entry, |list, entry| list.child(
-                        row("msg-select", if compact { "Select and copy" } else { "Select and copy passage" }, "↔", true, false).on_click(
+                        row("msg-select", if compact { "Select and copy" } else { "Select and copy passage" }, "·", true, false).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 if !owns_menu(this) { return; }
                                 if let Some(text) = this.entry_text(entry) {
@@ -1565,12 +1565,12 @@ impl MobileApp {
                         ),
                     ))
                     .child(shortcut_row("msg-new-repo", SessionShortcut::Repo, "+", cx))
-                    .child(shortcut_row("msg-new-home", SessionShortcut::Home, "⌂", cx))
-                    .child(shortcut_row("msg-fork", SessionShortcut::Fork, "⑂", cx))
+                    .child(shortcut_row("msg-new-home", SessionShortcut::Home, "", cx))
+                    .child(shortcut_row("msg-fork", SessionShortcut::Fork, "", cx))
                     .child({
                         let enabled = self.doom_scrolling();
                         let title = if enabled { "Exit Doom Scroll Mode" } else { "Doom Scroll Mode" };
-                        row("msg-doom-scroll", title, "↕", !m.closing, false).on_click(
+                        row("msg-doom-scroll", title, "", !m.closing, false).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 if !owns_menu(this) { return; }
                                 this.feel.menu = None;
@@ -1583,7 +1583,7 @@ impl MobileApp {
                     })
                     .when_some(actions, |mut list, (show, transfer, arrow)| {
                         for (id, text, glyph, move_chat) in [
-                            ("msg-review-stack", show, "↕", false),
+                            ("msg-review-stack", show, "", false),
                             ("msg-review-move", transfer, arrow, true),
                         ] {
                             list = list.child(row(id, &text, glyph, !m.closing, false).on_click(
@@ -1604,7 +1604,7 @@ impl MobileApp {
                         list
                     })
                     .child(
-                        row("msg-map", "Show map", "⊞", !m.closing, false).on_click(
+                        row("msg-map", "Show map", "", !m.closing, false).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 if owns_menu(this) {
                                     this.feel.menu = None;

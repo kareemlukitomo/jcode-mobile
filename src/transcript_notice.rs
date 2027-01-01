@@ -65,13 +65,13 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
         | Delivery::Channel { .. } | Delivery::Report(_) | Delivery::Collapsible { .. } | Delivery::Await));
     let (title, glyph) = match delivery {
         Some(Delivery::Direct { sender, body } | Delivery::Broadcast { sender, body }) => {
-            (format!("{sender} · {}", first(body)), "✉")
+            (format!("{sender} · {}", first(body)), "●")
         }
         Some(Delivery::Channel {
             channel,
             sender,
             body,
-        }) => (format!("#{channel} · {sender} · {}", first(body)), "✉"),
+        }) => (format!("#{channel} · {sender} · {}", first(body)), "●"),
         Some(Delivery::Report(report)) => {
             let status = report.outcome.unwrap_or("done");
             (
@@ -79,7 +79,7 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
                 if matches!(status, "failed" | "crashed") {
                     "✗"
                 } else {
-                    "◇"
+                    "○"
                 },
             )
         }
@@ -95,13 +95,13 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
                 } else {
                     summary.to_owned()
                 },
-                "✉",
+                "●",
             )
         }
-        Some(Delivery::Await) => ("Swarm wait finished".into(), "◇"),
-        Some(Delivery::Restored) => ("Session restored after server reload".into(), "↻"),
-        Some(Delivery::Scheduled) => ("Scheduled task".into(), "◌"),
-        Some(Delivery::Background) => task_title(text).unwrap_or_else(|| (first(text), "◌")),
+        Some(Delivery::Await) => ("Swarm wait finished".into(), "○"),
+        Some(Delivery::Restored) => ("Session restored after server reload".into(), "·"),
+        Some(Delivery::Scheduled) => ("Scheduled task".into(), "○"),
+        Some(Delivery::Background) => task_title(text).unwrap_or_else(|| (first(text), "○")),
         Some(Delivery::FileActivity) => {
             let header = text.lines().next().unwrap_or_default();
             let path = header
@@ -113,7 +113,7 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
                 || file.to_owned(),
                 |(_, intent)| format!("{file} · {intent}"),
             );
-            (title, "▤")
+            (title, "·")
         }
         None if system => {
             let summary = jcode_mobile_core::jcode_sdk::todo::auto_poke_display_summary(text);
@@ -124,7 +124,7 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
                 } else {
                     title
                 },
-                "ⓘ",
+                "·",
             )
         }
         None => return None,
@@ -140,9 +140,9 @@ pub(crate) fn parse(text: &str, system: bool) -> Option<Notice<'_>> {
 fn task_title(detail: &str) -> Option<(String, &'static str)> {
     let header = detail.lines().next()?;
     for (prefix, glyph) in [
-        ("**Background task progress** `", "◌"),
+        ("**Background task progress** `", "○"),
         ("**Background task stalled** `", "!"),
-        ("**Background task started** `", "◌"),
+        ("**Background task started** `", "○"),
         ("**Background task** `", "✓"),
     ] {
         if let Some(rest) = header.strip_prefix(prefix) {
@@ -168,9 +168,9 @@ fn task_title(detail: &str) -> Option<(String, &'static str)> {
                 } else if status_text.contains("✓ completed") {
                     "✓"
                 } else if status_text.contains("cancelled") || status_text.contains("canceled") {
-                    "⊘"
+                    "×"
                 } else {
-                    "◌"
+                    "○"
                 }
             } else {
                 glyph

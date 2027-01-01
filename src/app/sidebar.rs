@@ -23,7 +23,9 @@ const ROW_MIN: f32 = 44.;
 const CLOSE_SHARE: f32 = 0.3;
 /// Share of the screen, from the left edge, where a rightward pan pulls the
 /// drawer open. Pans starting in the remaining 90% page between tabs.
-pub(super) const PULL_ZONE_SHARE: f32 = 0.1;
+// A finger has less aim than a trackpad. Android opens the drawer from the
+// left quarter of the screen.
+pub(super) const PULL_ZONE_SHARE: f32 = if cfg!(target_os = "android") { 0.25 } else { 0.1 };
 /// Pull-to-open travel (share of drawer width) that commits the open.
 const OPEN_SHARE: f32 = 0.25;
 
@@ -147,7 +149,7 @@ impl MobileApp {
         self.drawer_last = std::time::Instant::now();
     }
 
-    fn show_drawer(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_drawer(&mut self, cx: &mut Context<Self>) {
         self.clear_folder_scope();
         self.reveal_drawer();
         self.send(|id| Request::ListSessions { id });

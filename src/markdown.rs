@@ -477,7 +477,7 @@ fn list_row(marker: Option<Marker>, indent: u8, content: gpui::Div, t: &Theme) -
             let size = fs(13.).min(px(76. / (0.6 * number.len() as f32)));
             (div().text_size(size).child(number), gutter.min(px(84.)))
         }
-        Some(Marker::Bullet) => (div().child(if indent == 0 { "•" } else { "◦" }), fs(18.)),
+        Some(Marker::Bullet) => (div().child(if indent == 0 { "•" } else { "·" }), fs(18.)),
         Some(Marker::Task(done)) => {
             let color = if done { t.ok } else { t.text_secondary };
             let tick = div()
