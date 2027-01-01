@@ -33,7 +33,153 @@ impl PairForm {
     }
 }
 
+/// Folder sheet state for a paired server. One listing is shown at a time,
+/// and a late answer for an older request never replaces a newer one.
+#[derive(Default)]
+pub(super) struct Browse {
+    /// Absolute folder the server answered for.
+    pub(super) path: String,
+    pub(super) parent: Option<String>,
+    pub(super) entries: Vec<String>,
+    pub(super) loading: bool,
+    pub(super) error: Option<String>,
+    generation: u64,
+}
+
 impl MobileApp {
+    /// Load the folder sheet listing from the paired server. None asks for
+    /// the folder the server starts new sessions in.
+    pub(super) fn browse_server_dir(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let asked = dir.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+        self.server_browse.generation = self.server_browse.generation.wrapping_add(1);
+        let generation = self.server_browse.generation;
+        self.server_browse.loading = true;
+        self.server_browse.error = None;
+        let query = asked.clone().unwrap_or_default();
+        let task = cx.background_spawn(async move {
+            jcode_mobile_core::self_hosted::check_folder(&server, &query)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let asked = asked.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if this.server_browse.generation != generation {
+                    return;
+                }
+                use jcode_mobile_core::self_hosted::FolderCheck;
+                this.server_browse.loading = false;
+                match result {
+                    FolderCheck::Checked(listing) => {
+                        if let Some(problem) = listing.problem(&asked) {
+                            this.server_browse.error = Some(problem);
+                        } else {
+                            this.server_browse.path = listing.path.clone();
+                            this.server_browse.parent = listing.parent.clone();
+                            this.server_browse.entries = listing.entries.clone();
+                            this.dir_input.update(cx, |input, cx| input.set_text(listing.path, cx));
+                        }
+                    }
+                    FolderCheck::Revoked(message) => this.server_browse.error = Some(message),
+                    FolderCheck::Unavailable => {
+                        this.server_browse.error =
+                            Some("This server cannot list folders. Type a path and tap Go.".into())
+                    }
+                    FolderCheck::Failed(message) => this.server_browse.error = Some(message),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Folder sheet rows for the paired server: the folder in view, its
+    /// parent and its subfolders. Each tap asks the server again.
+    pub(super) fn render_server_dirs(
+        &self,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let browse = &self.server_browse;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some(error) = browse.error.clone() {
+            rows.push(
+                label(error, t.text_secondary, 12.)
+                    .whitespace_normal()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .into_any_element(),
+            );
+        }
+        if browse.loading && browse.path.is_empty() {
+            rows.push(
+                label("Reading the server folder…", t.text_muted, 12.)
+                    .px(px(12.))
+                    .py(px(10.))
+                    .into_any_element(),
+            );
+            return rows;
+        }
+        let here = browse.path.clone();
+        let mut slot = 0;
+        if !here.is_empty() {
+            let path = here.clone();
+            rows.push(self.server_dir_row(t, "server-use", slot, "Use this folder".into(), here.clone(), Some(path), cx));
+            slot += 1;
+        }
+        if let Some(parent) = browse.parent.clone() {
+            rows.push(self.server_dir_row(t, "server-dir", slot, "..".into(), "Parent folder".into(), Some(parent), cx));
+            slot += 1;
+        }
+        for entry in browse.entries.iter() {
+            let target = if here.is_empty() {
+                entry.clone()
+            } else if here.ends_with('/') {
+                format!("{here}{entry}")
+            } else {
+                format!("{here}/{entry}")
+            };
+            rows.push(self.server_dir_row(t, "server-dir", slot, entry.clone(), target.clone(), Some(target), cx));
+            slot += 1;
+        }
+        if rows.is_empty() {
+            rows.push(
+                label("No subfolders here.", t.text_muted, 12.)
+                    .px(px(12.))
+                    .py(px(10.))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// One folder sheet row. A target folder is opened for browsing. None
+    /// starts the tab in the folder that is already in view.
+    fn server_dir_row(
+        &self,
+        t: &Theme,
+        id: &'static str,
+        slot: usize,
+        title: String,
+        detail: String,
+        target: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        super::picker_row((id, slot), title, detail, false, true, t)
+            .debug_selector(move || format!("{id}-{slot}"))
+            .on_click(cx.listener(move |this, _, _, cx| match target.clone() {
+                Some(path) => this.browse_server_dir(Some(path), cx),
+                None => {
+                    let dir = this.server_browse.path.clone();
+                    this.change_dir(dir, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
     /// True while the app is paired with a self-hosted server.
     pub(super) fn self_hosted(&self) -> bool {
         self.server.is_some()
@@ -120,6 +266,7 @@ impl MobileApp {
         self.account = None;
         self.server = Some(server);
         self.pairing = None;
+        self.server_browse = Browse::default();
         self.sign_in_error = None;
         self.account_profile_requested = false;
         self.screen = Screen::Chat;
@@ -137,6 +284,7 @@ impl MobileApp {
         self.discard_account_workspace(cx);
         self.server = None;
         self.pairing = None;
+        self.server_browse = Browse::default();
         self.screen = Screen::SignIn;
         cx.notify();
     }

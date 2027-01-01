@@ -308,7 +308,11 @@ impl MobileApp {
         }
         self.ensure_recent_dirs();
         let current = self.session.working_dir.clone().unwrap_or_default();
-        self.dir_input.update(cx, |t, cx| t.set_text(current, cx));
+        self.dir_input.update(cx, |t, cx| t.set_text(current.clone(), cx));
+        if self.self_hosted() {
+            // A self-hosted sheet browses the server folders.
+            self.browse_server_dir(Some(current), cx);
+        }
         self.dir_picker = true;
         window.blur(cx);
         cx.notify();
@@ -352,20 +356,25 @@ impl MobileApp {
         let dirs = common_dirs(list, [], &Ranking::default());
         let current = folder(self.session.working_dir.as_deref());
         let mut rows = div().flex().flex_col().gap(px(2.));
-        for (i, dir) in dirs.into_iter().enumerate() {
-            let selected = current == Some(dir.path);
-            let (name, parent) = dir.location();
-            let path = dir.path.to_owned();
-            let placement = dir.placement(self, workspace);
-            rows = rows.child(
-                super::picker_row(("dir", placement.key), name, parent.unwrap_or_default(), selected, true, t)
-                    .debug_selector(move || format!("dir-row-{i}"))
-                    .relative()
-                    .child(placement.marker())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if placement.accepts(this, cx) { this.change_dir_on_workspace(path.clone(), workspace, cx); }
-                    })),
-            );
+        if self.self_hosted() {
+            // A self-hosted sheet lists the server folders, not a cloud catalog.
+            rows = rows.children(self.render_server_dirs(t, cx));
+        } else {
+            for (i, dir) in dirs.into_iter().enumerate() {
+                let selected = current == Some(dir.path);
+                let (name, parent) = dir.location();
+                let path = dir.path.to_owned();
+                let placement = dir.placement(self, workspace);
+                rows = rows.child(
+                    super::picker_row(("dir", placement.key), name, parent.unwrap_or_default(), selected, true, t)
+                        .debug_selector(move || format!("dir-row-{i}"))
+                        .relative()
+                        .child(placement.marker())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if placement.accepts(this, cx) { this.change_dir_on_workspace(path.clone(), workspace, cx); }
+                        })),
+                );
+            }
         }
         let note = if self.session.transcript.is_empty() && !self.session.owns_recall() {
             "Restarts this tab in the chosen directory."

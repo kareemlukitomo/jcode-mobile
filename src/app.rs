@@ -185,6 +185,8 @@ pub struct MobileApp {
     pairing: Option<self_hosted::PairForm>,
     /// Paired self-hosted server. Never set together with a cloud account.
     server: Option<Server>,
+    /// Folder sheet listing read from the paired server.
+    server_browse: self_hosted::Browse,
     email: Entity<TextInput>,
     code: Entity<TextInput>,
     login_token: Option<String>,
@@ -462,6 +464,7 @@ impl MobileApp {
             session: SessionState::default(),
             pairing: None,
             server: None,
+            server_browse: self_hosted::Browse::default(),
             email,
             code,
             login_token: None,
