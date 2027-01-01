@@ -535,6 +535,12 @@ impl MobileApp {
                     };
                     (name, Some(detail), format!("{verb} in {} on {machine}", dir.path), label)
                 }
+                Destination::Home(_) if server => (
+                    "Server default folder".to_owned(),
+                    None,
+                    "Start new chat in the server default folder".to_owned(),
+                    "Start",
+                ),
                 Destination::Home(_) => (machine.to_owned(), None,
                     format!("Start new chat in the home directory on {machine}"), "Start in ~"),
             };
