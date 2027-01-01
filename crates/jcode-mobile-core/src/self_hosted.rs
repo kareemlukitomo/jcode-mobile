@@ -1006,6 +1006,33 @@ mod tests {
     }
 
     #[test]
+    fn pair_reports_an_unreachable_server_before_using_the_code() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let error = pair_with(&format!("http://{addr}/"), "code-123", true)
+            .expect_err("a closed port is an error");
+        assert!(error.contains(&addr.to_string()), "{error}");
+        assert!(error.contains("Cannot reach"), "{error}");
+    }
+
+    #[test]
+    fn folder_check_reports_an_unreachable_server_and_starts_no_rejection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let server = server_with(&format!("http://{addr}/"), "token", "/srv");
+        match check_folder_with(&server, "/srv", true) {
+            // The app lets CreateSession answer when the check cannot run.
+            FolderCheck::Failed(message) => {
+                assert!(message.contains(&addr.to_string()), "{message}");
+                assert!(message.contains("Cannot reach"), "{message}");
+            }
+            other => panic!("expected a failed check, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn pair_reads_the_token_and_default_folder() {
         let fixture = spawn_http(vec![
             ("/health", 200, json!({"status": "ok", "gateway": true, "harness_api": true, "working_dir": "/srv/home"})),
