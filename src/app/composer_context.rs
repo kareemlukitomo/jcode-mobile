@@ -366,7 +366,10 @@ impl MobileApp {
         }
         // A self-hosted session runs on the user's server. It has no Cloud VM,
         // no serverless runtime and no Cloud plan to name.
-        if self.self_hosted() && !hosted && computer.is_none() && session.computer_draft.is_none() {
+        // The bottom bar already names the version, the model, the effort, the
+        // account and the folder, so those pills stay out of the composer.
+        let bar_box = self.self_hosted() && !hosted && computer.is_none() && session.computer_draft.is_none();
+        if bar_box {
             facts.machine = Machine::SelfHosted;
             facts.runtime = None;
             facts.method = None;
@@ -410,14 +413,18 @@ impl MobileApp {
             };
         // The last-used model is optional on a saved chat. At accessibility
         // sizes prefer the destination to several ellipses.
-        let show_route = !pending && !hosted && !self.keyboard_up && (!saved || (room >= 20. && facts.model != "Model"));
-        let show_machine = activity.is_none() && (!failover || room >= 8.);
+        let show_route = !bar_box
+            && !pending
+            && !hosted
+            && !self.keyboard_up
+            && (!saved || (room >= 20. && facts.model != "Model"));
+        let show_machine = activity.is_none() && (!failover || room >= 8.) && !bar_box;
         // At the largest sizes keep one useful model target rather than
         // squeezing the model and method into two separate ellipses.
         let combined = show_route && activity.is_some() && pair_room - activity_min < 7. * cell + gap;
         let method = facts.method.filter(|_| show_route && !saved && !combined);
         let show_provider = (show_route || hosted && !self.keyboard_up)
-            && !saved && !facts.provider.is_empty() && room >= 25.;
+            && !bar_box && !saved && !facts.provider.is_empty() && room >= 25.;
         // The effort the user picked wins over the route snapshot from before
         // that pick. A stale route value made the line keep the old effort.
         let effort = clean(session.reasoning_effort.as_deref())
@@ -449,6 +456,7 @@ impl MobileApp {
         let route_width = text_width(line.model) + text_width(line.method)
             + line.effort.map_or(0., |s| text_width(s).max(20.))
             + if show_provider { text_width(&facts.provider) } else { 0. };
+        let has_activity = activity.is_some();
         let (activity, activity_width) = if let Some(rows) = activity {
             // Page within the actual space left by this tab's route. Reserve
             // a usable target for each control even at large text sizes.
@@ -604,6 +612,10 @@ impl MobileApp {
                         }))
                 })
         };
+        // A self-hosted bar already names the folder and the Git state. An
+        // empty row would still take its height and a gap from the chat.
+        let repository_empty = bar_box && git.is_none() && badge.is_none();
+        let metadata_empty = bar_box && !has_activity && cost.is_none() && lower_badge.is_none();
         let repository = div()
             .w_full()
             .min_w_0()
@@ -611,9 +623,10 @@ impl MobileApp {
             .flex()
             .items_center()
             .gap(px(gap))
+            .when(repository_empty, |d| d.h(px(0.)))
             // Home and Fork do not know a checkout yet. Don't announce
             // a blank "Selected folder" or reserve a row for it.
-            .when(!pending || !facts.repo.is_empty(), |d| d.child(
+            .when((!pending || !facts.repo.is_empty()) && !bar_box, |d| d.child(
                 pill(
                     if pending { "pending-location" } else { "location" },
                     if pending { "Selected folder" } else { "Repository or directory" },
@@ -631,6 +644,7 @@ impl MobileApp {
             .children(git)
             .children(badge.map(|(_, pill)| pill));
         let metadata = div()
+            .when(metadata_empty, |d| d.h(px(0.)))
             .id("chat-metadata")
             .debug_selector(|| selector("chat-metadata"))
             .w_full()

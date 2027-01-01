@@ -263,6 +263,35 @@ impl MobileApp {
         .detach();
     }
 
+    /// Read `GET /health` on every connect: the bar shows the server version,
+    /// and the `git` flag says whether this gateway offers `GET /git`.
+    pub(super) fn refresh_server_health(&mut self, cx: &mut Context<Self>) {
+        let Some(server) = self.server.clone().filter(|_| !self.offline) else { return };
+        let generation = self.auth_generation;
+        let task = cx.background_spawn(async move { jcode_mobile_core::self_hosted::health(&server) });
+        cx.spawn(async move |this, cx| {
+            let answer = task.await;
+            this.update(cx, |this, cx| {
+                if this.auth_generation != generation || !this.self_hosted() {
+                    return;
+                }
+                let Ok(health) = answer else { return };
+                let changed = this.server_version.as_deref() != Some(health.version.as_str())
+                    || this.server_git != health.git;
+                this.server_version = (!health.version.is_empty()).then_some(health.version);
+                this.server_git = health.git;
+                if changed && this.server_git {
+                    this.refresh_git(cx);
+                }
+                if changed {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Enter self-hosted mode with a paired server, at launch or after pairing.
     pub(super) fn activate_self_hosted(&mut self, server: Server, cx: &mut Context<Self>) {
         self.cancel_qr_pick();

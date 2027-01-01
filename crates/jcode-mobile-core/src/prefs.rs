@@ -39,7 +39,7 @@ pub struct Prefs {
 }
 
 /// Prompt tokens of one measured turn, its budget and how many prompts the
-/// session held then. A different prompt count means the value is stale.
+/// session held then. A different newest prompt means the value is stale.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSample {
     #[serde(default)]
@@ -48,6 +48,15 @@ pub struct ContextSample {
     pub budget: Option<u64>,
     #[serde(default)]
     pub prompts: usize,
+    /// Fingerprint of the newest prompt that the measurement answered. A
+    /// history reply can hold fewer prompts than the live session did, so the
+    /// newest prompt identifies the conversation better than a count.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub newest_prompt: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,8 +458,8 @@ mod tests {
     #[test]
     fn context_samples_keep_one_measurement_per_session() {
         let mut prefs = Prefs::default();
-        let first = ContextSample { used: 11_761, budget: Some(1_000_000), prompts: 3 };
-        let second = ContextSample { used: 42_000, budget: Some(1_000_000), prompts: 4 };
+        let first = ContextSample { used: 11_761, budget: Some(1_000_000), prompts: 3, newest_prompt: 77 };
+        let second = ContextSample { used: 42_000, budget: Some(1_000_000), prompts: 4, newest_prompt: 78 };
         prefs.remember_context_sample("a", first);
         prefs.remember_context_sample("b", second);
         assert_eq!(prefs.context_sample("a"), Some(first));

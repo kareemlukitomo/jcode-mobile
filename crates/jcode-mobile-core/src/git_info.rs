@@ -125,6 +125,54 @@ pub struct GitSnapshot {
     pub behind: u32,
 }
 
+/// The Git state in the short terminal-footer form: `master +1 ~1 ?1 ↑2 ↓1`.
+/// `+` counts staged paths, `~` unstaged paths, `?` untracked paths, and the
+/// arrows name commits ahead of and behind the upstream. A zero count stays
+/// out. `None` when the snapshot names no branch.
+pub fn bar_summary(snapshot: &GitSnapshot) -> Option<String> {
+    let branch = snapshot.branch.trim();
+    if branch.is_empty() {
+        return None;
+    }
+    let mut staged = 0u32;
+    let mut unstaged = 0u32;
+    let mut untracked = 0u32;
+    for line in snapshot.status.lines() {
+        let bytes = line.as_bytes();
+        if bytes.len() < 2 {
+            continue;
+        }
+        let (index, worktree) = (bytes[0], bytes[1]);
+        if index == b'?' && worktree == b'?' {
+            untracked += 1;
+            continue;
+        }
+        if index != b' ' && index != b'?' {
+            staged += 1;
+        }
+        if worktree != b' ' && worktree != b'?' {
+            unstaged += 1;
+        }
+    }
+    let mut parts = vec![branch.to_string()];
+    if staged > 0 {
+        parts.push(format!("+{staged}"));
+    }
+    if unstaged > 0 {
+        parts.push(format!("~{unstaged}"));
+    }
+    if untracked > 0 {
+        parts.push(format!("?{untracked}"));
+    }
+    if snapshot.ahead > 0 {
+        parts.push(format!("↑{}", snapshot.ahead));
+    }
+    if snapshot.behind > 0 {
+        parts.push(format!("↓{}", snapshot.behind));
+    }
+    Some(parts.join(" "))
+}
+
 /// Inspect an existing repository, without fetching, writing the index, running
 /// hooks or starting the API server. Detached and unborn HEADs are supported.
 /// SSH execution is bounded to eight seconds and 64 KiB, including stderr.
@@ -393,6 +441,35 @@ mod tests {
         ] {
             assert!(!safe_subject(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn git_bar_summary_marks_only_nonzero_counts() {
+        let snapshot = |status: &str, ahead: u32, behind: u32| GitSnapshot {
+            root: "/srv/home/app".into(),
+            branch: "master".into(),
+            status: status.into(),
+            recent_commits: String::new(),
+            commits: None,
+            diff_stat: String::new(),
+            ahead,
+            behind,
+        };
+        // One staged, one unstaged, one untracked, two ahead, one behind.
+        let dirty = snapshot("M  src/main.rs\n M notes.md\n?? scratch.txt\n", 2, 1);
+        assert_eq!(
+            bar_summary(&dirty).unwrap(),
+            "master +1 ~1 ?1 ↑2 ↓1"
+        );
+        // A rename or a mode change counts once per column it touches.
+        let renamed = snapshot("R  old.rs -> new.rs\nMM both.rs\n", 0, 0);
+        assert_eq!(bar_summary(&renamed).unwrap(), "master +2 ~1");
+        // A clean tree keeps only the branch.
+        assert_eq!(bar_summary(&snapshot("", 0, 0)).unwrap(), "master");
+        // A detached or unknown branch claims nothing.
+        let mut detached = snapshot("", 0, 0);
+        detached.branch = "  ".into();
+        assert_eq!(bar_summary(&detached), None);
     }
 
     #[test]

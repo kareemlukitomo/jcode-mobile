@@ -116,14 +116,33 @@ fn method_fits(route: &ModelRouteInfo, auth: Option<&str>) -> bool {
     }
 }
 
+/// A browser-only login (`chatgpt-web`) cannot serve a session, so the sheet
+/// never offers it, not even from Recent.
+pub(super) fn web_only(route: &ModelRouteInfo) -> bool {
+    let tokens = |text: &str| -> Vec<String> {
+        text.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .map(str::to_owned)
+            .collect()
+    };
+    tokens(&route.api_method).iter().any(|t| t == "web")
+        || tokens(&route.provider).iter().any(|t| t == "web")
+        || tokens(&route.model).iter().any(|t| t == "web")
+}
+
+/// The server can serve the route now and it does not need a browser.
+fn usable(route: &ModelRouteInfo) -> bool {
+    route.available && !web_only(route)
+}
+
 fn route_row(id: (&'static str, usize), route: &ModelRouteInfo, selected: bool) -> Row {
     Row {
         id,
         title: pretty_model(Some(&route.model)),
         detail: detail_of(route),
         selected,
-        available: route.available,
-        spec: route.available.then(|| route_spec(route)),
+        available: usable(route),
+        spec: usable(route).then(|| route_spec(route)),
     }
 }
 
@@ -170,7 +189,7 @@ pub(super) fn build(
     // type wins, and a route the server can serve wins over one it cannot.
     let score = |index: usize| {
         let route = &routes[index];
-        (method_fits(route, auth_method) as u8, route.available as u8)
+        (method_fits(route, auth_method) as u8, usable(route) as u8)
     };
     let matches_filter = |r: &ModelRouteInfo| {
         filter.is_empty()
@@ -208,7 +227,7 @@ pub(super) fn build(
             .enumerate()
             .find(|(i, r)| {
                 !shown.contains(i)
-                    && r.available
+                    && usable(r)
                     && route_spec(r) == *spec
                     && matches_filter(r)
             })
@@ -248,18 +267,19 @@ pub(super) fn build(
                     && matches_filter(&routes[i])
             })
             .collect();
-        let mut usable: Vec<usize> = members.iter().copied().filter(|&i| routes[i].available).collect();
+        let mut serve: Vec<usize> = members.iter().copied().filter(|&i| usable(&routes[i])).collect();
+        let mut unusable: Vec<usize> = members.iter().copied().filter(|&i| !usable(&routes[i])).collect();
         // A section earns its header with a route the server can serve now.
-        if usable.is_empty() {
+        // The toggle lists a section that has nothing to serve, never by itself.
+        if serve.is_empty() && (!show_unavailable || unusable.is_empty()) {
             hidden += members.len();
             continue;
         }
-        usable.sort_by(|&a, &b| newer_first(&routes[a], &routes[b]));
-        let mut rows: Vec<Row> = usable
+        serve.sort_by(|&a, &b| newer_first(&routes[a], &routes[b]));
+        let mut rows: Vec<Row> = serve
             .iter()
             .map(|&i| route_row(("route", i), &routes[i], false))
             .collect();
-        let mut unusable: Vec<usize> = members.iter().copied().filter(|&i| !routes[i].available).collect();
         if show_unavailable {
             unusable.sort_by(|&a, &b| newer_first(&routes[a], &routes[b]));
             rows.extend(unusable.iter().map(|&i| Row {
@@ -374,6 +394,34 @@ mod tests {
         let sheet = build(&routes(), &[], "claude-opus-5-6", "Claude", None, &recent, "", false);
         assert!(sheet.sections.iter().all(|s| s.title != "Recent"));
         assert_eq!(sheet.hidden, 1);
+    }
+
+    #[test]
+    fn browser_only_web_routes_stay_out_even_from_recent() {
+        let routes: Vec<ModelRouteInfo> = serde_json::from_value(serde_json::json!([
+            {"model":"claude-opus-5-6","provider":"Anthropic","api_method":"claude-oauth","available":true,"detail":""},
+            {"model":"gpt-5.6-pro[web]","provider":"ChatGPT Web","api_method":"chatgpt-web","available":true,"detail":""}
+        ]))
+        .unwrap();
+        let recent = ["chatgpt-web:gpt-5.6-pro[web]".to_string()];
+        let sheet = build(&routes, &[], "claude-opus-5-6", "Claude", None, &recent, "", false);
+        let titles: Vec<&str> = sheet.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Current", "Claude"], "no web section and no web Recent row");
+        assert!(sheet
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .all(|r| !r.title.contains("GPT-5.6 Pro")));
+        assert_eq!(sheet.hidden, 1, "the web route waits behind the toggle");
+        // The toggle can list it, but it still cannot be picked.
+        let open = build(&routes, &[], "claude-opus-5-6", "Claude", None, &recent, "", true);
+        let row = open
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .find(|r| r.title == "GPT-5.6 Pro (web)")
+            .expect("the web route reads under its model name");
+        assert!(!row.available && row.spec.is_none());
     }
 
     #[test]

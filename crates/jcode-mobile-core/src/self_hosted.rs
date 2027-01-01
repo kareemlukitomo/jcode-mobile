@@ -457,6 +457,152 @@ fn check_folder_with(server: &Server, path: &str, allow_plaintext: bool) -> Fold
     }
 }
 
+// MARK: Health and Git
+
+/// Facts `GET /health` reports that the app shows. An older gateway reports
+/// none of them, so each field stays optional.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Health {
+    /// Server version, for example `v1.12.2-dev`.
+    pub version: String,
+    /// True when the gateway serves `GET /git`.
+    pub git: bool,
+    /// Default folder the server reported.
+    pub working_dir: String,
+}
+
+/// `v1.12.2-dev (cd23d580...)` reads `v1.12.2-dev`. Nothing else is shown.
+fn short_version(reported: &str) -> String {
+    let word = reported.split_whitespace().next().unwrap_or("");
+    let plain = !word.is_empty()
+        && word.len() <= 32
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+    if plain { word.to_string() } else { String::new() }
+}
+
+/// Read `GET /health` on every connect: the bar shows the server version, and
+/// the `git` flag says whether `GET /git` exists.
+pub fn health(server: &Server) -> Result<Health, String> {
+    health_with(server, cfg!(test))
+}
+
+fn health_with(server: &Server, allow_plaintext: bool) -> Result<Health, String> {
+    let origin = normalize_origin(&server.origin, allow_plaintext)?;
+    let host = host_of(&origin);
+    let url = Url::parse(&origin)
+        .and_then(|base| base.join("health"))
+        .map_err(|_| INVALID_URL.to_string())?;
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(PAIR_TIMEOUT))
+            .build(),
+    );
+    let mut response = agent.get(url.as_str()).call().map_err(|e| reach_error(e, &host))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!("{host} answered /health with HTTP {status}."));
+    }
+    let data: Value = response
+        .body_mut()
+        .read_json()
+        .map_err(|_| format!("{host} did not return JCode health JSON."))?;
+    Ok(Health {
+        version: short_version(data["version"].as_str().unwrap_or_default()),
+        git: data["git"] == Value::Bool(true),
+        working_dir: data["working_dir"]
+            .as_str()
+            .filter(|dir| dir.starts_with('/'))
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+/// Answer to `GET /git?path=<absolute folder>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitListing {
+    #[serde(default)]
+    pub repository: bool,
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub branch: String,
+    /// Porcelain v1 lines.
+    #[serde(default)]
+    pub status: String,
+    /// Numstat output.
+    #[serde(default)]
+    pub diff_stat: String,
+    #[serde(default)]
+    pub recent_commits: String,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Outcome of the read-only Git check for one server folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitCheck {
+    /// The server described the folder's Git state.
+    Checked(GitListing),
+    /// 404: an older gateway without `/git`. Hide the Git item.
+    Unavailable,
+    /// 401 or 403: the pairing is missing, unknown or revoked.
+    Revoked(String),
+    /// The check did not complete.
+    Failed(String),
+}
+
+/// Ask the server for the Git state of `path`.
+pub fn check_git(server: &Server, path: &str) -> GitCheck {
+    check_git_with(server, path, cfg!(test))
+}
+
+fn check_git_with(server: &Server, path: &str, allow_plaintext: bool) -> GitCheck {
+    let origin = match normalize_origin(&server.origin, allow_plaintext) {
+        Ok(origin) => origin,
+        Err(error) => return GitCheck::Failed(error),
+    };
+    let host = host_of(&origin);
+    let mut url = match Url::parse(&origin).and_then(|base| base.join("git")) {
+        Ok(url) => url,
+        Err(_) => return GitCheck::Failed(INVALID_URL.to_string()),
+    };
+    url.query_pairs_mut().append_pair("path", path);
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(PAIR_TIMEOUT))
+            .build(),
+    );
+    let bearer = format!("Bearer {}", server.token);
+    let mut response = match agent.get(url.as_str()).header("Authorization", bearer.as_str()).call() {
+        Ok(response) => response,
+        Err(error) => return GitCheck::Failed(reach_error(error, &host)),
+    };
+    let status = response.status().as_u16();
+    let body = response.body_mut().read_to_string().unwrap_or_default();
+    if status == 200 {
+        return match serde_json::from_str::<GitListing>(&body) {
+            Ok(listing) => GitCheck::Checked(listing),
+            Err(_) => GitCheck::Failed(format!("{host} returned an invalid Git listing.")),
+        };
+    }
+    let data: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    match status {
+        401 | 403 => GitCheck::Revoked(format!(
+            "{host} rejected this device's pairing. Pair again with a new one-time code."
+        )),
+        404 => GitCheck::Unavailable,
+        _ => GitCheck::Failed(format!("{host} answered /git with HTTP {status}.")),
+    }
+}
+
 // MARK: Pairing storage
 
 /// Android's application installs a Keystore-backed store before loading a
@@ -1153,6 +1299,75 @@ mod tests {
             .expect_err("a closed port is an error");
         assert!(error.contains(&addr.to_string()), "{error}");
         assert!(error.contains("Cannot reach"), "{error}");
+    }
+
+    #[test]
+    fn health_reports_the_server_version_and_the_git_flag() {
+        let fixture = spawn_http(vec![(
+            "/health",
+            200,
+            json!({"status": "ok", "version": "v1.12.2-dev (cd23d5801234)", "git": true,
+                   "working_dir": "/srv/home"}),
+        )]);
+        let server = server_with(&fixture.origin(), "token-h", "/srv/home");
+        let health = health_with(&server, true).expect("health");
+        assert_eq!(health.version, "v1.12.2-dev");
+        assert!(health.git);
+        assert_eq!(health.working_dir, "/srv/home");
+        fixture.join();
+
+        // An older gateway reports neither field: nothing is invented.
+        let fixture = spawn_http(vec![("/health", 200, json!({"status": "ok"}))]);
+        let server = server_with(&fixture.origin(), "token-h", "/srv/home");
+        let health = health_with(&server, true).expect("health");
+        assert!(health.version.is_empty() && !health.git);
+        fixture.join();
+    }
+
+    #[test]
+    fn git_check_reads_the_snapshot_with_the_bearer_token() {
+        let fixture = spawn_http(vec![(
+            "/git",
+            200,
+            json!({
+                "repository": true, "root": "/srv/home/app", "branch": "master",
+                "status": " M src/main.rs\n?? notes.txt\n", "diff_stat": "1\t0\tsrc/main.rs\n",
+                "recent_commits": "abcdef1\tA subject\t2 hours ago\n",
+                "ahead": 2, "behind": 1, "truncated": false
+            }),
+        )]);
+        let server = server_with(&fixture.origin(), "token-g", "/srv/home");
+        match check_git_with(&server, "/srv/home/app", true) {
+            GitCheck::Checked(listing) => {
+                assert!(listing.repository);
+                assert_eq!(listing.branch, "master");
+                assert_eq!(listing.ahead, 2);
+                assert_eq!(listing.behind, 1);
+                assert!(listing.status.contains("?? notes.txt"));
+            }
+            other => panic!("expected a git listing, got {other:?}"),
+        }
+        let seen = fixture.seen.lock().unwrap();
+        assert!(seen[0].starts_with("GET /git?path=%2Fsrv%2Fhome%2Fapp "), "{}", seen[0]);
+        assert!(seen[0].contains("Bearer token-g"));
+        drop(seen);
+        fixture.join();
+    }
+
+    #[test]
+    fn git_check_hides_the_item_on_an_old_gateway_and_names_a_revoked_pairing() {
+        let fixture = spawn_http(vec![("/git", 404, json!({"error": "not found"}))]);
+        let server = server_with(&fixture.origin(), "token-g", "/srv/home");
+        assert_eq!(check_git_with(&server, "/srv/home", true), GitCheck::Unavailable);
+        fixture.join();
+
+        let fixture = spawn_http(vec![("/git", 401, json!({"error": "unauthorized"}))]);
+        let server = server_with(&fixture.origin(), "token-g", "/srv/home");
+        match check_git_with(&server, "/srv/home", true) {
+            GitCheck::Revoked(text) => assert!(text.contains("pairing"), "{text}"),
+            other => panic!("expected a revoked pairing, got {other:?}"),
+        }
+        fixture.join();
     }
 
     #[test]

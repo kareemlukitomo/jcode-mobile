@@ -1443,13 +1443,13 @@ impl SessionState {
         self.notices.push(Notice { id, kind, message: message.into(), expanded: true });
     }
 
-    /// `/context` answers at once with the used share this device measured.
-    /// The server's tool and message counts replace the same notice later.
+    /// `/context` answers at once. The used share comes from this device's
+    /// last measurement, and the server's tool and message counts replace the
+    /// same notice later. Without a measurement the row says it is reading.
     pub fn begin_context_report(&mut self) {
         self.context_report = None;
-        let Some(text) = crate::account_usage::context_used_text(self.context_window) else {
-            return;
-        };
+        let text = crate::account_usage::context_used_text(self.context_window)
+            .unwrap_or_else(|| "Reading context…".to_string());
         let id = self.fresh_id();
         self.notices.push(Notice { id, kind: NoticeKind::Info, message: text, expanded: false });
         self.context_report = Some(id);
@@ -2014,6 +2014,7 @@ impl SessionState {
                         used,
                         budget: effective_budget.filter(|&n| n > 0).map(|n| n as u64),
                         prompts: self.prompt_count(),
+                        newest_prompt: self.newest_prompt(),
                     });
                 }
             }
@@ -2161,21 +2162,22 @@ impl SessionState {
                     (None, Some(counts)) => Some(counts.clone()),
                     (None, None) => None,
                 };
-                match (self.context_report.take(), text) {
+                let answer = text.or_else(|| {
+                    let note = message.trim();
+                    (!note.is_empty()).then(|| note.to_string())
+                });
+                match (self.context_report.take(), answer) {
                     // The answer the device gave at once gains the counts.
-                    (Some(id), Some(text)) => {
+                    (Some(id), Some(answer)) => {
                         if let Some(notice) = self.notices.iter_mut().find(|notice| notice.id == id) {
-                            notice.message = text;
+                            notice.message = answer;
                         } else {
-                            self.notice(NoticeKind::Info, text);
+                            self.notice(NoticeKind::Info, answer);
                         }
                     }
-                    (None, Some(text)) => self.notice(NoticeKind::Info, text),
-                    (_, None) => {
-                        if !message.trim().is_empty() {
-                            self.notice(NoticeKind::Info, message);
-                        }
-                    }
+                    (Some(id), None) => self.notices.retain(|notice| notice.id != id),
+                    (None, Some(answer)) => self.notice(NoticeKind::Info, answer),
+                    (None, None) => {}
                 }
             }
             // A slash command the gateway ran for this session answers with a
@@ -2532,7 +2534,18 @@ impl SessionState {
             return;
         }
         let Some(sample) = self.context_sample else { return };
-        if sample.used == 0 || sample.prompts != self.prompt_count() {
+        if sample.used == 0 {
+            return;
+        }
+        // A history reply can hold fewer prompts than the live session did, so
+        // the newest prompt decides. A session with no stored prompt falls back
+        // to the count.
+        let same = if sample.newest_prompt != 0 {
+            self.newest_prompt() == sample.newest_prompt
+        } else {
+            sample.prompts == self.prompt_count()
+        };
+        if !same {
             return;
         }
         self.context_window = ContextWindow {
@@ -2543,7 +2556,26 @@ impl SessionState {
 
     /// User prompts in the transcript: a restart compares the same count.
     fn prompt_count(&self) -> usize {
-        self.transcript.iter().filter(|e| e.role == Role::User && !e.is_queued).count()
+        self.transcript.iter().filter(|e| e.is_prompt()).count()
+    }
+
+    /// FNV-1a of the newest prompt text. Stable across runs, so it can be
+    /// stored and compared after a restart.
+    fn prompt_fingerprint(text: &str) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    fn newest_prompt(&self) -> u64 {
+        self.transcript
+            .iter()
+            .rev()
+            .find(|e| e.is_prompt())
+            .map_or(0, |e| Self::prompt_fingerprint(&e.text))
     }
 
     // A running tool can outlive arbitrarily many text/reasoning phases.

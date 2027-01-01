@@ -142,6 +142,69 @@ fn the_measured_context_use_returns_after_a_restart_only_with_the_same_prompts()
 }
 
 #[test]
+fn the_measured_context_use_survives_a_reattach_when_the_newest_prompt_is_the_same() {
+    // Two prompts, the first with an image. The measurement after the second
+    // turn is what the bar shows.
+    let mut live = SessionState::default();
+    live.session_id = Some("s".into());
+    live.apply(route("anthropic", "model"));
+    live.apply_intent(LocalIntent::UserSentMessage("with a picture".into()));
+    live.attach_images_to_last_prompt(vec![SessionImage::from_picker(
+        "image/png".into(),
+        vec![1, 2, 3],
+    )]);
+    live.apply(tokens("s"));
+    live.apply_intent(LocalIntent::UserSentMessage("second".into()));
+    live.apply(tokens("s"));
+    let used = live.context_window.used.unwrap();
+    let sample = live.context_sample.expect("measured");
+    assert_eq!(sample.prompts, 2);
+
+    // The server's history for the same turns, with the newest prompt intact.
+    for messages in [
+        json!([{"role":"user","content":"with a picture"},
+               {"role":"assistant","content":"answer"},
+               {"role":"user","content":"second"},
+               {"role":"assistant","content":"answer two"}]),
+        // A history reply that omits the first, image-bearing row.
+        json!([{"role":"user","content":"second"},
+               {"role":"assistant","content":"answer two"}]),
+    ] {
+        let mut restored = SessionState::default();
+        restored.session_id = Some("s".into());
+        restored.context_sample = Some(sample);
+        restored.apply(event(json!({"ev":"attached", "session":{"session_id":"s", "status":"idle"}})));
+        restored.apply(event(json!({"ev":"history", "session_id":"s", "messages":messages})));
+        assert_eq!(restored.context_window.used, Some(used), "the same newest prompt keeps the value");
+    }
+
+    // A newer prompt from another device makes the value stale.
+    let mut stale = SessionState::default();
+    stale.session_id = Some("s".into());
+    stale.context_sample = Some(sample);
+    stale.apply(event(json!({"ev":"attached", "session":{"session_id":"s", "status":"idle"}})));
+    stale.apply(event(json!({"ev":"history", "session_id":"s",
+        "messages":[{"role":"user","content":"second"},{"role":"user","content":"from the laptop"}]})));
+    assert_eq!(stale.context_window, ContextWindow::default());
+}
+
+#[test]
+fn the_context_command_reads_first_when_no_measurement_exists() {
+    let mut session = SessionState::default();
+    session.session_id = Some("s".into());
+    session.begin_context_report();
+    let notice = session.notices.last().expect("a reading row");
+    assert_eq!(notice.message, "Reading context…");
+    session.apply(event(json!({
+        "ev":"runtime_command_result", "session_id":"s", "command":"context",
+        "message":"{ snapshot }",
+        "data":{"context_window":1000000,"effective_tools":[{"name":"bash"}],"messages":[{"role":"user"}]}
+    })));
+    let notices: Vec<&str> = session.notices.iter().map(|n| n.message.as_str()).collect();
+    assert_eq!(notices, ["1 tool · 1 message"], "the counts replace the reading row");
+}
+
+#[test]
 fn the_context_command_answers_at_once_and_gains_the_counts_later() {
     let mut session = SessionState::default();
     session.session_id = Some("s".into());

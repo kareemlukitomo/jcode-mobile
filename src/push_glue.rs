@@ -261,6 +261,11 @@ impl MobileApp {
                 for c in self.connection.iter().chain(self.parked.iter().filter_map(|p| p.connection.as_ref())) {
                     c.wake();
                 }
+                if self.self_hosted() {
+                    // A foreground return re-reads the version and the Git state.
+                    self.refresh_server_health(cx);
+                    self.refresh_git(cx);
+                }
                 if let Some(account) = self.account.clone() {
                     self.refresh_foreground_layout(cx);
                     // Live VM tabs are already probed above. Never dial a

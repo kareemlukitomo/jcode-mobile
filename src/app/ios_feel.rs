@@ -183,6 +183,9 @@ impl MobileApp {
             // Close the sheet at once. Back must never reach the activity while
             // a sheet is open. The engine slides the panel out on its own.
             self.model_picker = false;
+        } else if self.bar_confirm {
+            // The compact question is a small surface over the chat.
+            self.bar_confirm = false;
         } else if self.drawer_open {
             self.close_drawer(cx);
         } else if self.pairing.is_some() {

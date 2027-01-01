@@ -193,6 +193,12 @@ pub struct MobileApp {
     server: Option<Server>,
     /// Folder sheet listing read from the paired server.
     server_browse: self_hosted::Browse,
+    /// Version the gateway reported on its last `/health` reply.
+    server_version: Option<String>,
+    /// True when the gateway serves `GET /git`. An older gateway hides Git.
+    server_git: bool,
+    /// The compact confirmation under the bottom bar.
+    bar_confirm: bool,
     email: Entity<TextInput>,
     code: Entity<TextInput>,
     login_token: Option<String>,
@@ -478,6 +484,9 @@ impl MobileApp {
             pairing_qr: pairing_qr::QrState::default(),
             server: None,
             server_browse: self_hosted::Browse::default(),
+            server_version: None,
+            server_git: false,
+            bar_confirm: false,
             email,
             code,
             login_token: None,
@@ -1183,6 +1192,10 @@ impl MobileApp {
         self.open_resumes = resumes;
         self.stream_motion.reset();
         self.follow = true;
+        if self.self_hosted() {
+            // The bar shows the server version and the gateway's `git` flag.
+            self.refresh_server_health(cx);
+        }
         self.pump(self.active_tab, rx, cx);
     }
 
@@ -1748,6 +1761,7 @@ impl MobileApp {
                             return false;
                         }
                         let was = this.session.is_processing;
+                        let was_connected = this.session.phase == ConnectionPhase::Connected;
                         let newly_attached = batch.iter().any(|output| matches!(output,
                             ConnectionOutput::Event(jcode_mobile_core::ApiEvent::Attached { session })
                                 if this.session.session_id.as_ref() != Some(&session.session_id)));
@@ -1771,6 +1785,13 @@ impl MobileApp {
                             this.seed_startup_cloud(&sessions, cx);
                         }
                         this.sync_context_sample();
+                        // Git is read on attach and when a turn ends, never on a timer.
+                        if this.self_hosted()
+                            && (was && !this.session.is_processing
+                                || !was_connected && this.session.phase == ConnectionPhase::Connected)
+                        {
+                            this.refresh_git(cx);
+                        }
                         ios_feel::turn_haptic(was, &this.session);
                         if std::mem::take(&mut this.session.account_usage_wanted) {
                             this.send(|id| Request::AccountUsage { id });
@@ -4515,7 +4536,7 @@ impl MobileApp {
                     ),
             )
             .child(metadata)
-            .child(self.render_bottom_bar(session, tab, preview, t, cx))
+            .child(self.render_bottom_bar(session, tab, preview, t, window, cx))
     }
 
     /// Bottom sheet listing every model route, grouped by model. Tapping one

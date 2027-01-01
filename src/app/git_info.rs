@@ -641,12 +641,13 @@ impl MobileApp {
         cx.notify();
     }
 
-    fn refresh_git(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
         self.refresh_git_with(false, cx);
     }
 
     fn refresh_git_with(&mut self, keep_snapshot: bool, cx: &mut Context<Self>) {
         if self.execution_session() || self.is_local_chat() { return; }
+        if self.self_hosted() { return self.refresh_git_self_hosted(keep_snapshot, cx); }
         let context = self.git_context();
         self.git_info.context = Some(context.clone());
         if !keep_snapshot { self.git_info.snapshot = None; }
@@ -680,6 +681,94 @@ impl MobileApp {
             .ok();
         })
         .detach();
+    }
+
+    /// A self-hosted server answers `GET /git` over the same gateway as its
+    /// folders. An older gateway has no such endpoint, so the item stays out.
+    fn refresh_git_self_hosted(&mut self, keep_snapshot: bool, cx: &mut Context<Self>) {
+        let context = self.git_context();
+        // The bar reads this snapshot on every frame. A refresh of the same
+        // session keeps the last answer until the new one arrives.
+        let moved = self.git_info.context.as_ref() != Some(&context);
+        self.git_info.context = Some(context.clone());
+        if !keep_snapshot && moved { self.git_info.snapshot = None; }
+        self.git_info.last_inspection = Some(std::time::Instant::now());
+        self.git_info.error = None;
+        self.git_info.loading = false;
+        if !self.server_git || self.offline {
+            return;
+        }
+        let Some(directory) = self.session.working_dir.clone() else { return };
+        let Some(server) = self.server.clone() else { return };
+        static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let generation = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.git_info.generation = generation;
+        self.git_info.loading = true;
+        let task = cx.background_spawn(async move {
+            jcode_mobile_core::self_hosted::check_git(&server, &directory)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.finish_self_hosted_git(generation, &context, result, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_self_hosted_git(
+        &mut self,
+        generation: u64,
+        context: &(u64, Option<String>, Option<String>),
+        result: jcode_mobile_core::self_hosted::GitCheck,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.self_hosted()
+            || self.git_info.generation != generation
+            || &self.git_context() != context
+        {
+            return;
+        }
+        use jcode_mobile_core::self_hosted::GitCheck;
+        self.git_info.loading = false;
+        match result {
+            GitCheck::Checked(listing) if listing.repository => {
+                let snapshot = GitSnapshot {
+                    root: listing.root,
+                    branch: listing.branch,
+                    status: listing.status,
+                    recent_commits: listing.recent_commits,
+                    commits: None,
+                    diff_stat: listing.diff_stat,
+                    ahead: listing.ahead,
+                    behind: listing.behind,
+                };
+                self.session.repo_root = jcode_mobile_core::prefs::normalize_dir(&snapshot.root)
+                    .filter(|root| context.2.as_deref().is_some_and(|cwd| {
+                        std::path::Path::new(cwd).starts_with(root)
+                    }));
+                self.session.git_branch = self.session.repo_root.as_ref()
+                    .and_then(|_| Some((context.2.clone()?, snapshot.branch.clone())));
+                self.git_info.snapshot = Some(snapshot);
+            }
+            GitCheck::Checked(_) => {
+                self.session.repo_root = None;
+                self.session.git_branch = None;
+                self.git_info.snapshot = None;
+                self.git_info.error = Some(jcode_mobile_core::git_info::NOT_A_REPOSITORY.into());
+            }
+            GitCheck::Unavailable => {
+                // An old gateway without `/git`: never show the item again.
+                self.server_git = false;
+                self.git_info.snapshot = None;
+                self.session.repo_root = None;
+                self.session.git_branch = None;
+            }
+            GitCheck::Revoked(text) => self.git_info.error = Some(text),
+            GitCheck::Failed(text) => self.git_info.error = Some(text),
+        }
+        cx.notify();
     }
 
     /// Read-only, background summary for the current cloud repository. Never

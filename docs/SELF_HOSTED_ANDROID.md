@@ -93,13 +93,21 @@ The sheet lists the current route first, then up to four recently used routes fr
 
 ## Bottom bar
 
-A self-hosted chat shows two compact rows under the composer, above the keyboard. They replace the old usage line.
+A self-hosted chat shows two compact rows under the composer, above the keyboard. They replace the old usage line, and the composer drops the pills the bar already names.
 
-Row 1 reads the version and build, the model, the effort and the account limits as used shares, such as `5h 13%`. Row 2 reads the session, the folder, the Git branch and the context use, such as `Ctx 4%`. A value the server does not supply stays out.
+Row 1 reads the server version, the model, the effort and the account limits as used shares, such as `5h 13%`. Row 2 reads the session title, the folder, the Git state and the context use, such as `Ctx 4%`. A value the server does not supply stays out. An empty new tab shows the bar too, as soon as the server answers.
 
-A tap on the model opens the model sheet, a tap on the context asks the server to compact, a tap on the session copies the full session name and a tap on the Git state opens the changes sheet.
+The version comes from `GET /health` and the app reads it on each connect and on each return to the foreground. The Git cell comes from `GET /git` in the terminal footer form, such as `master +1 ~1 ?1 ↑2 ↓1`. A zero count stays out. The app reads Git on attach, when a turn ends, on return to the foreground and when the sheet opens. No timer polls it.
 
-The server sends no context use on attach. The app remembers the last prompt tokens and budget for each session with the prompt count of that measurement. After a restart it shows the value only while the prompt count is the same. A compaction drops the value.
+Each cell is one touch target of 44 points. A tap on the model or the effort opens the model sheet, a tap on a limit sends `/usage`, a tap on the folder opens the folder sheet, a tap on the session copies the shown name and a tap on the Git state opens the changes sheet.
+
+A limit reads in the plain text colour under 75% used, in amber from 75% and in red from 90%. The context cell follows the same thresholds. The model keeps the pink of the old composer line.
+
+A tap on the context asks `Compact this session?` with **Compact** and **Cancel**. Nothing compacts before **Compact** is tapped. During a turn the question reads `A turn is running. Compact when it ends?` and **Compact** stays disabled. A back press closes the question first. When a row is too narrow the app drops the short cells in this order: version, model, effort on row 1 and session, folder, Git on row 2. The limits and the context stay whole.
+
+The server sends no context use on attach. The app remembers the last prompt tokens and budget for each session with the fingerprint of the newest prompt of that measurement. After a restart it shows the value only while the newest prompt is the same. A compaction drops the value.
+
+A route that needs a browser, such as a `chatgpt-web` route, cannot serve a session. The model sheet never offers it and never lists it under Recent. It reads only behind the "Show N unavailable" row and cannot be picked there.
 
 ## Known reporting
 
@@ -131,3 +139,17 @@ Run these checks on the signed preview build with a live gateway. Report the bui
 20. Open the model sheet on a model that has two routes for one provider. Make sure that the marked row is the usable route with the session login type and that no recent row names a route the server cannot serve.
 21. Restart the app on a session with one more prompt than the last measurement. Make sure that no context share shows until the next turn measures again.
 22. Run `/context` and `/usage`. Make sure that both state used shares, that the context answer appears at once and gains the tool and message counts, and that the numbers match the bottom bar.
+23. Open a chat on the self-hosted server. Make sure that the composer shows no old usage line, that the model pill and the folder chip are gone, and that the bar names the version the server reports.
+24. Tap a limit in row 1. Make sure that the usage report appears in the transcript with one line per account.
+25. Tap the model and then the effort. Make sure that the model sheet opens from both taps.
+26. Tap the folder in row 2. Make sure that the folder sheet opens for the same session.
+27. Tap the session name in row 2. Make sure that the toast reads "Session name copied" and that the pasted text is the shown name.
+28. Change one file, add one staged file and add one untracked file, then end a turn. Make sure that the Git cell reads branch, `+1`, `~1` and `?1` and that it stays until the next answer without a timer.
+29. Tap the Git cell. Make sure that the changes sheet opens for the same session.
+30. Make sure that a limit below 75% is plain, a limit from 75% is amber and a limit from 90% is red. Do the same for the context cell.
+31. Tap the context cell. Make sure that the question asks before any compaction, that **Cancel** closes it and that a back press closes it too.
+32. Tap the context cell during a turn. Make sure that the question names the running turn and that **Compact** does not act.
+33. Open a new empty tab. Make sure that the bar shows the version and the model.
+34. Send enough prompts to fill the context. Make sure that the context share stays after a reattach and that a compaction drops it.
+35. Open the model sheet. Make sure that no Recent row and no section lists a model that needs a browser.
+36. Turn the text size up to the largest value. Make sure that the two bar rows fit, that 5h, 7d and the context stay whole, and that each tap still works.
