@@ -1521,7 +1521,16 @@ mod tests {
                     match message {
                         Ok(Message::Ping(payload)) => {
                             recorded.lock().unwrap().push("ping".into());
-                            if answer_pings && sink.send(Message::Pong(payload)).await.is_err() {
+                            if !answer_pings {
+                                // A dead server stops reading. Not reading again
+                                // also keeps tungstenite from flushing the pong
+                                // it queues for every ping it sees.
+                                while !recorded.lock().unwrap().iter().any(|e| e == "stop") {
+                                    tokio::time::sleep(Duration::from_millis(20)).await;
+                                }
+                                break;
+                            }
+                            if sink.send(Message::Pong(payload)).await.is_err() {
                                 break;
                             }
                         }
@@ -1608,6 +1617,7 @@ mod tests {
         let ended = rx.recv_timeout(Duration::from_secs(5)).expect("a silent link must end");
         assert_eq!(ended.unwrap(), 0, "a dead link reads as EOF for the SDK");
         assert!(events.lock().unwrap().iter().any(|e| e == "ping"), "{:?}", events.lock().unwrap());
+        events.lock().unwrap().push("stop".into());
         drop(writer);
         fixture.join();
     }
