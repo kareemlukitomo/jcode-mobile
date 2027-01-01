@@ -1,0 +1,115 @@
+name: Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-apk.yml'
+      - 'android/**'
+      - 'src/**'
+      - 'scripts/android-*'
+      - 'crates/**'
+      - 'assets/**'
+      - 'build.rs'
+      - 'Cargo.*'
+
+permissions:
+  contents: read
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'kareemlukitomo/jcode-mobile' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ANDROID_ABIS: arm64-v8a
+      ANDROID_PROFILE: release
+      ANDROID_RUST_BUILDER: cargo
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '32'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: mobile
+      - name: Fetch the sibling crates used by the mobile workspace
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 1jehuang/jcode
+          ref: 492e707e627cc83dde7ac4e52f6f53c6499b6e96
+          persist-credentials: false
+          path: jcode
+      - name: Prepare Rust, Java and Android toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          "$JAVA_HOME/bin/javac" -version
+          sdkmanager --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android --no-self-update
+          echo 'RUSTUP_TOOLCHAIN=stable' >> "$GITHUB_ENV"
+          rustc +stable -Vv
+          df -h .
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: android-cargo-v1-${{ hashFiles('mobile/Cargo.lock') }}
+          restore-keys: android-cargo-v1-
+      - name: Build and verify a signed ARM64 test APK
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          export ANDROID_APK_OUTPUT="$PWD/dist/JcodeMobile-arm64-v8a.apk"
+          bash scripts/android-build.sh
+          cd dist
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs JcodeMobile-arm64-v8a.apk
+          unzip -tq JcodeMobile-arm64-v8a.apk
+          test "$(unzip -Z1 JcodeMobile-arm64-v8a.apk | grep '^lib/.*\.so$')" = 'lib/arm64-v8a/libjcode_mobile.so'
+          sha256sum JcodeMobile-arm64-v8a.apk | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-arm64-${{ github.run_attempt }}
+          path: |
+            mobile/dist/JcodeMobile-arm64-v8a.apk
+            mobile/dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: android-arm64-*
+          merge-multiple: true
+      - name: Publish APK and checksum to the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          tag="android-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA:0:8}"
+          gh release create "$tag" JcodeMobile-arm64-v8a.apk SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Android ARM64 preview #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            --notes "Unofficial Android 8+ test build for arm64-v8a. Commit $GITHUB_SHA. Each CI build uses a fresh development signing key. Switching builds may require uninstalling the previous APK, which clears its local data. Verify SHA256SUMS before installing."

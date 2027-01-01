@@ -21,7 +21,13 @@ if [[ -z "${JAVA_HOME:-}" && -x "$HOME/Android/jdk-21/bin/javac" ]]; then
 fi
 JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}"
 [[ "$PROFILE" == debug || "$PROFILE" == release ]] || { echo 'ANDROID_PROFILE must be debug or release' >&2; exit 1; }
-for tool in "${JAVA_BIN}javac" "${JAVA_BIN}jar" "${JAVA_BIN}keytool" zip justrust python3; do
+builder="${ANDROID_RUST_BUILDER:-justrust}"
+case "$builder" in
+    justrust) rust_build=(justrust build --locked --local="Android cross-compilation requires the locally installed NDK") ;;
+    cargo) rust_build=(cargo build --locked) ;;
+    *) echo 'ANDROID_RUST_BUILDER must be cargo or justrust' >&2; exit 1 ;;
+esac
+for tool in "${JAVA_BIN}javac" "${JAVA_BIN}jar" "${JAVA_BIN}keytool" zip "$builder" python3; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 for tool in aapt2 d8 zipalign apksigner; do
@@ -52,7 +58,7 @@ for abi in $ABIS; do
     # native Linux checks/tests still use hosted justrust by default.
     # Host linker acceleration must not replace the NDK linker, particularly
     # on ARM64 where Android requires Cortex-A53 workaround flags.
-    JUSTRUST_LINKER=off CARGO_TARGET_DIR="$ROOT/target" justrust build --locked --local="Android cross-compilation requires the locally installed NDK" -p jcode-mobile --lib --target "$target" "${args[@]}"
+    JUSTRUST_LINKER=off CARGO_TARGET_DIR="$ROOT/target" "${rust_build[@]}" -p jcode-mobile --lib --target "$target" "${args[@]}"
     mkdir -p "$STAGE/apk/lib/$abi"
     cp "$ROOT/target/$target/$PROFILE/libjcode_mobile.so" "$STAGE/apk/lib/$abi/"
     "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$STAGE/apk/lib/$abi/libjcode_mobile.so"
