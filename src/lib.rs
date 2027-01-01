@@ -23,6 +23,7 @@ mod composer_clipboard;
 mod notify;
 mod perf;
 mod scroll_follow;
+mod qr_pairing;
 mod share;
 mod sim_keyboard;
 mod platform;

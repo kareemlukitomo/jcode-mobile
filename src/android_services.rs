@@ -338,3 +338,50 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeReply(
         crate::notify::android_reply(session.into(), text.into());
     }
 }
+
+/// Open the gallery picker or the camera app for one pairing QR code.
+pub(crate) fn qr_pick(request: u64, camera: bool) -> bool {
+    with(|env, obj| {
+        env.call_method(
+            obj,
+            "qrPick",
+            "(JZ)Z",
+            &[JValue::Long(request as i64), JValue::Bool(camera as u8)],
+        )?
+        .z()
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn qr_cancel(request: u64) {
+    let _ = with(|env, obj| {
+        env.call_method(obj, "qrCancel", "(J)V", &[JValue::Long(request as i64)])
+            .map(|_| ())
+    });
+}
+
+/// One picture for the pairing QR code, from PairQr.java. The picture stays on
+/// the phone: Rust decodes the QR code without a network request.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeQr(
+    mut env: JNIEnv,
+    _: JObject,
+    request: i64,
+    status: i32,
+    bytes: JByteArray,
+) {
+    // A picture is at most 24 MiB. Reject anything larger before copying it.
+    const MAX_PICTURE: usize = 24 * 1024 * 1024;
+    let bytes = if status == 0 && !bytes.is_null() {
+        match env.get_array_length(&bytes) {
+            Ok(length) if length > 0 && (length as usize) <= MAX_PICTURE => {
+                env.convert_byte_array(&bytes).ok()
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let event = crate::qr_pairing::event_for_status(status, bytes);
+    crate::qr_pairing::emit(request as u64, event);
+}

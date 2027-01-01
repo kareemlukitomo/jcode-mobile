@@ -7,6 +7,7 @@
 //!   jcode://new?text=<prompt>   new session, send <prompt> once connected
 //!   jcode://ask?text=<prompt>   same as new?text= (Shortcuts "Ask jcode")
 //!   jcode://session/<id>        focus or resume that session
+//!   jcode://pair?host=&port=&code=  pairing QR code from `jcode-pair`
 //!
 //! The Live Activity lives in a Swift widget extension (ios-ext/). Rust drives
 //! it through `JcodeBridge.framework`, loaded with `dlopen` so the app still
@@ -28,6 +29,10 @@ pub enum DeepLink {
     /// External shares are untrusted input. This route only fills an editor.
     NewDraft { text: String },
     OpenSession { session_id: String },
+    /// A `jcode://pair` link. The query is parsed and validated by
+    /// `jcode_mobile_core::pair_link`, and the pairing screen asks for
+    /// confirmation before any request.
+    Pair { url: String },
 }
 
 static TX: Mutex<Option<UnboundedSender<DeepLink>>> = Mutex::new(None);
@@ -110,6 +115,7 @@ pub fn parse(url: &str) -> Option<DeepLink> {
             let prompt = param("text").map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
             Some(DeepLink::NewSession { prompt })
         }
+        "pair" => Some(DeepLink::Pair { url: url.to_string() }),
         _ => {
             let id = path.strip_prefix("session/")?;
             let id = percent_decode(id);
@@ -520,6 +526,12 @@ mod tests {
         assert_eq!(parse("jcode://draft?text=%20Shared+%E2%9C%93%0A"), Some(DeepLink::NewDraft { text: " Shared ✓\n".into() }));
         assert_eq!(parse("jcode://draft"), None);
         assert_eq!(parse("jcode://draft?text=%20%0A"), None);
+        assert_eq!(
+            parse("jcode://pair?host=jcode.example.org&port=443&code=482913"),
+            Some(DeepLink::Pair {
+                url: "jcode://pair?host=jcode.example.org&port=443&code=482913".into()
+            })
+        );
     }
 
     #[test]

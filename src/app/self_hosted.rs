@@ -5,10 +5,10 @@ use super::*;
 
 /// Sign-in form for a self-hosted server. The one-time code is not persisted.
 pub(super) struct PairForm {
-    address: Entity<TextInput>,
-    code: Entity<TextInput>,
-    status: String,
-    busy: bool,
+    pub(super) address: Entity<TextInput>,
+    pub(super) code: Entity<TextInput>,
+    pub(super) status: String,
+    pub(super) busy: bool,
 }
 
 impl PairForm {
@@ -207,6 +207,8 @@ impl MobileApp {
         if self.offline {
             return;
         }
+        // A picture still being read belongs to the old attempt.
+        self.cancel_qr_pick();
         let Some(form) = self.pairing.as_mut() else {
             return;
         };
@@ -247,7 +249,10 @@ impl MobileApp {
                         haptics::play(Haptic::Error);
                         if let Some(form) = this.pairing.as_mut() {
                             form.busy = false;
-                            form.status = message;
+                            form.status = match jcode_mobile_core::pair_link::refusal_message(&message) {
+                                Some(text) => text.to_string(),
+                                None => message,
+                            };
                         }
                     }
                 }
@@ -260,6 +265,7 @@ impl MobileApp {
 
     /// Enter self-hosted mode with a paired server, at launch or after pairing.
     pub(super) fn activate_self_hosted(&mut self, server: Server, cx: &mut Context<Self>) {
+        self.cancel_qr_pick();
         self.invalidate_auth();
         self.select_reports(None);
         self.discard_account_workspace(cx);
@@ -425,6 +431,7 @@ impl MobileApp {
                             |this, _, window, cx| {
                                 window.blur(cx);
                                 window.dismiss_virtual_keyboard();
+                                this.cancel_qr_pick();
                                 this.pairing = None;
                                 cx.notify();
                             },
@@ -447,6 +454,9 @@ impl MobileApp {
                             .child(form.address.clone())
                             .child(label("One-time pairing code", t.text_muted, 13.))
                             .child(form.code.clone())
+                            .when_some(self.pairing_qr_buttons(t, cx), |fields, buttons| {
+                                fields.child(buttons)
+                            })
                             .child(banner)
                             .child(
                                 outline_button(

@@ -221,8 +221,10 @@ impl MobileApp {
             DeepLink::OpenSession { .. } => "session",
             DeepLink::NewSession { .. } => "new",
             DeepLink::NewDraft { .. } => "draft",
+            DeepLink::Pair { .. } => "pair",
         });
         match link {
+            DeepLink::Pair { url } => self.on_pair_link(&url, cx),
             DeepLink::OpenSession { session_id } => self.open_external_session(session_id, None, cx),
             DeepLink::NewDraft { text } => {
                 if self.account.is_none() { return; }

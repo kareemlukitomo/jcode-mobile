@@ -50,6 +50,7 @@ mod default_dir;
 mod composer_commands;
 mod effort;
 mod self_hosted;
+mod pairing_qr;
 mod git_info;
 mod github_settings;
 #[cfg(test)]
@@ -184,6 +185,8 @@ pub struct MobileApp {
     session: SessionState,
     // Sign-in form: email, then the 6-digit code.
     pairing: Option<self_hosted::PairForm>,
+    /// QR pairing on the self-hosted screen: one picture at a time.
+    pairing_qr: pairing_qr::QrState,
     /// Paired self-hosted server. Never set together with a cloud account.
     server: Option<Server>,
     /// Folder sheet listing read from the paired server.
@@ -470,6 +473,7 @@ impl MobileApp {
             connection: None,
             session: SessionState::default(),
             pairing: None,
+            pairing_qr: pairing_qr::QrState::default(),
             server: None,
             server_browse: self_hosted::Browse::default(),
             email,
@@ -599,6 +603,7 @@ impl MobileApp {
         if !offline || !cfg!(test) {
             app.install_media(cx);
         }
+        app.install_qr_pairing(cx);
         #[cfg(all(target_os = "android", debug_assertions))]
         if let Some(path) = crate::android_debug_share_probe_path() {
             app.prepare_debug_share_fixture();

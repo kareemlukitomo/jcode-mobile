@@ -75,11 +75,13 @@ public final class AndroidServices {
     private final InlineHtmlPicker htmlPicker;
     private final InlineHtml previews;
     private final InlineHtmlSurfaces surfaces;
+    private final PairQr pairQr;
     public AndroidServices(Activity activity) {
         this.activity = activity;
         htmlPicker = new InlineHtmlPicker(activity);
         previews = new InlineHtml(activity, htmlPicker, this::nativeHtmlFrame);
         surfaces = new InlineHtmlSurfaces(activity, htmlPicker, AndroidServices::nativeHtmlSurface);
+        pairQr = new PairQr(activity, this);
         nativeInit();
     }
     private native void nativeHtmlFrame(long request, byte[] png);
@@ -93,6 +95,15 @@ public final class AndroidServices {
     private static native void nativeNetworkUnavailable(boolean unavailable);
     private native void nativeSettingsChanged();
     private native void nativeReply(String session, String text);
+    /** One picture for the pairing QR code: 0 ok with bytes, 2 cancelled, 3 unreadable, 4 too large. */
+    native void nativeQr(long request, int status, byte[] bytes);
+    /** Opens the gallery picker or the camera app for one pairing QR code. */
+    public boolean qrPick(long request, boolean camera) {
+        return ui(() -> camera ? pairQr.capture(request) : pairQr.pick(request));
+    }
+    public void qrCancel(long request) {
+        activity.runOnUiThread(() -> pairQr.cancel(request));
+    }
 
     private boolean ui(Callable<Boolean> action) {
         if (activity.isFinishing() || activity.isDestroyed()) return false;
@@ -616,6 +627,7 @@ public final class AndroidServices {
     }
     public boolean onActivityResult(int requestCode, int result, Intent data) {
         if (htmlPicker.result(requestCode, result, data)) return true;
+        if (pairQr.result(requestCode, result, data)) return true;
         if (!picking || mediaResultCode < 0 || requestCode != mediaResultCode) return false;
         mediaResultCode = -1; // Ignore duplicate replies while decoding.
         final long request = mediaRequest;
