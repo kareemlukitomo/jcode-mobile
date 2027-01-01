@@ -1,7 +1,6 @@
 package org.jcode.mobile;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Intent;
@@ -80,7 +79,7 @@ final class PairQr {
         try {
             activity.startActivityForResult(intent, resultCode);
             return true;
-        } catch (ActivityNotFoundException | RuntimeException e) {
+        } catch (RuntimeException e) {
             request = 0;
             resultCode = -1;
             cleanup();
