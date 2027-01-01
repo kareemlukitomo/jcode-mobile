@@ -2087,6 +2087,19 @@ impl SessionState {
                 self.account_usage = crate::account_usage::parse(&data);
                 self.account_usage_received = Some(std::time::Instant::now());
             }
+            // A slash command the gateway ran for this session answers with a
+            // rendered message. Info and usage have their own display.
+            RuntimeCommandResult { command, message, session_id, .. }
+                if self.session_id.as_deref() == Some(session_id.as_str())
+                    && !matches!(
+                        command,
+                        jcode_sdk::RuntimeCommand::Usage | jcode_sdk::RuntimeCommand::Info
+                    ) =>
+            {
+                if !message.trim().is_empty() {
+                    self.notice(NoticeKind::Info, message);
+                }
+            }
             RuntimeInfo { session_id, .. } | ModelInfo { session_id, .. }
             | Models { session_id, .. } | Compacted { session_id, .. }
                 if self.session_id.as_ref().is_some_and(|id| id != &session_id) => {}
@@ -4868,6 +4881,33 @@ mod tests {
         assert_eq!(s.take_recovery_continuation().as_deref(), Some("continue the task"));
         assert!(s.take_recovery_continuation().is_none());
         assert!(s.notices.iter().any(|n| n.message == "Reloaded"));
+    }
+
+    #[test]
+    fn slash_command_result_shows_a_notice_in_the_transcript() {
+        let mut s = SessionState::default();
+        s.session_id = Some(sid());
+        ev(&mut s, E::RuntimeCommandResult {
+            session_id: "other".into(),
+            command: jcode_sdk::RuntimeCommand::Context,
+            message: "Wrong session context".into(),
+            data: serde_json::json!({}),
+        });
+        assert!(s.notices.is_empty());
+        ev(&mut s, E::RuntimeCommandResult {
+            session_id: sid(),
+            command: jcode_sdk::RuntimeCommand::Context,
+            message: "Context window 12k of 200k".into(),
+            data: serde_json::json!({}),
+        });
+        assert!(s.notices.iter().any(|n| n.message == "Context window 12k of 200k"));
+        ev(&mut s, E::RuntimeCommandResult {
+            session_id: sid(),
+            command: jcode_sdk::RuntimeCommand::Usage,
+            message: "usage chat".into(),
+            data: serde_json::json!({}),
+        });
+        assert!(!s.notices.iter().any(|n| n.message == "usage chat"));
     }
 
     #[test]

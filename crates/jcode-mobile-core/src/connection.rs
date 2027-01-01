@@ -156,6 +156,9 @@ pub enum Request {
     ListSessions { id: u64 },
     /// Account router usage (answered with a `usage` `RuntimeCommandResult`).
     AccountUsage { id: u64 },
+    /// A slash command the gateway runs in the session (answered with a
+    /// `RuntimeCommandResult` that carries a rendered message).
+    RuntimeCommand { id: u64, command: jcode_sdk::RuntimeCommand },
 }
 
 enum Command {
@@ -1452,6 +1455,7 @@ impl Request {
             Request::Clear { .. } => "clear",
             Request::ListSessions { .. } => "list_sessions",
             Request::AccountUsage { .. } => "account_usage",
+            Request::RuntimeCommand { .. } => "runtime_command",
         }
     }
 }
@@ -1516,6 +1520,13 @@ fn execute(client: &JcodeClient, sid: &str, mut request: Request) -> Option<ApiE
             .request(A::RuntimeCommand {
                 session_id: s(),
                 command: jcode_sdk::RuntimeCommand::Usage,
+                args: vec![],
+            })
+            .map(|f| Some(f.event)),
+        Request::RuntimeCommand { command, .. } => client
+            .request(A::RuntimeCommand {
+                session_id: s(),
+                command,
                 args: vec![],
             })
             .map(|f| Some(f.event)),

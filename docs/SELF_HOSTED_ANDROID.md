@@ -35,7 +35,7 @@ These features need Jcode servers and are hidden in self-hosted mode. The app se
 - push notifications and Live Activities
 - voice transcription, which streams through a Jcode Cloud relay
 
-Local features remain: the session drawer, tabs, transcript, tool cards, todos, model and effort pickers, stop, queued messages, photo and video attachments, the folder picker and the gesture guide.
+Local features remain: the session drawer, tabs, transcript, tool cards, todos, model and effort pickers, slash commands, stop, queued messages, photo and video attachments, the folder picker and the gesture guide.
 
 ## Build and verification
 
@@ -67,6 +67,17 @@ A prompt stays visible until the server shows it. The pending row has three stat
 3. `Delivery unconfirmed` when the socket closed after the server may have taken the prompt. The next history reply replaces the row with the server copy.
 
 When the server reloads the session during a turn, it sends `session_recovery`. The app shows the reconnect notice and sends the `continuation_message` as a hidden system reminder after the tab connects. The agent continues the interrupted turn without a new user row.
+
+## Slash commands
+
+Type `/` in the composer to see the command list. A tap runs the command and clears the composer.
+
+1. `compact`, `clear`, `usage` and `info` run on the server for the current session.
+2. `model` and `effort` open the model sheet. Its effort chips run the selected value on the server, and the sheet lists usable routes first.
+3. `context`, `skills` and `memory` ask the server and show its answer as a notice in the transcript.
+4. `help` leaves `/` in the composer so the list stays open.
+
+Any other text that starts with a slash is sent to the agent as a normal prompt.
 
 ## Checks on the phone
 

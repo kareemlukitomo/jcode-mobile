@@ -47,6 +47,7 @@ mod connection_feedback;
 #[cfg(test)]
 mod coverage_inventory;
 mod default_dir;
+mod composer_commands;
 mod effort;
 mod self_hosted;
 mod git_info;
@@ -1858,6 +1859,23 @@ impl MobileApp {
             return;
         }
         self.cancel_voice(cx);
+        // A known slash command runs in the app or on the gateway. Any other
+        // text that starts with a slash goes out as a prompt.
+        if self.attach.pending.is_empty() {
+            match self.run_slash_command(&text) {
+                composer_commands::SlashOutcome::NotACommand => {}
+                composer_commands::SlashOutcome::Ran => {
+                    self.composer.update(cx, |t, cx| t.set_text("", cx));
+                    cx.notify();
+                    return;
+                }
+                composer_commands::SlashOutcome::Fill(replacement) => {
+                    self.composer.update(cx, |t, cx| t.set_text(&replacement, cx));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let images = std::mem::take(&mut self.attach.pending);
         self.attach.menu = false;
         self.composer.update(cx, |t, cx| t.set_text("", cx));
@@ -4302,6 +4320,9 @@ impl MobileApp {
             .children(self.tray_viewfinder(camera_height, t, cx))
             .children(problem.filter(|_| badge.is_none()).map(|p| p.render_pill(self, self.content_width() - 24., preview, t, cx).1))
             .when(show_repository, |d| d.child(repository))
+            // The command list sits directly above the editor while the
+            // draft is a bare slash word.
+            .when(!preview, |d| d.child(self.render_slash_picker(t, cx)))
             .child(
                 div()
                     .flex()
@@ -4425,7 +4446,6 @@ impl MobileApp {
         let current_model = self.session.model_name.clone().unwrap_or_default();
         let current_provider = self.session.provider_name.clone().unwrap_or_default();
         let mut rows = div().flex().flex_col().gap(px(2.));
-        let mut last_model = String::new();
         let routes = &self.session.routes;
         if routes.is_empty() {
             // Older servers: only bare model names.
@@ -4439,7 +4459,19 @@ impl MobileApp {
                 );
             }
         }
-        for (i, r) in routes.iter().enumerate() {
+        // Usable routes first, grouped by model. A tap on a dead route cannot
+        // switch the session, so it must not sit above the working ones. The
+        // row id stays the route's own index.
+        let mut order: Vec<usize> = (0..routes.len()).collect();
+        let usable = |model: &str| routes.iter().any(|r| r.model == model && r.available);
+        order.sort_by(|&a, &b| {
+            let (left, right) = (&routes[a], &routes[b]);
+            (!usable(&left.model), left.model.as_str(), !left.available, a)
+                .cmp(&(!usable(&right.model), right.model.as_str(), !right.available, b))
+        });
+        let mut last_model = String::new();
+        for i in order {
+            let r = &routes[i];
             if r.model != last_model {
                 last_model = r.model.clone();
                 rows = rows.child(
