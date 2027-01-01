@@ -223,6 +223,10 @@ pub struct MobileApp {
     kb_lift: f32,
     /// Model/provider picker sheet open.
     model_picker: bool,
+    /// Filter field of the model sheet, created on first open.
+    model_filter: Option<Entity<TextInput>>,
+    /// The model sheet also lists routes the server cannot serve.
+    model_show_unavailable: bool,
     /// Last focused field's keyboard config, kept so it can slide away.
     kb_config: gpui::TextInputConfiguration,
     /// Id of the live tab whose state sits in `connection`/`session`/scroll.
@@ -495,6 +499,8 @@ impl MobileApp {
             inset_last: std::time::Instant::now(),
             kb_lift: 0.,
             model_picker: false,
+            model_filter: None,
+            model_show_unavailable: false,
             kb_config: Default::default(),
             composer,
             voice: voice::VoiceState::default(),
@@ -1214,6 +1220,25 @@ impl MobileApp {
             })
     }
 
+    /// Open the model sheet. An argument fills the filter field.
+    fn open_model_picker(&mut self, filter: Option<&str>, cx: &mut Context<Self>) {
+        self.model_picker = true;
+        self.model_show_unavailable = false;
+        if self.model_filter.is_none() {
+            let input = cx.new(|cx| {
+                let mut input = TextInput::new("Filter models", cx);
+                input.bare = true;
+                input.max_lines = 1;
+                input
+            });
+            self.model_filter = Some(input);
+        }
+        if let Some(input) = &self.model_filter {
+            let text = filter.unwrap_or_default().to_owned();
+            input.update(cx, |input, cx| input.set_text(&text, cx));
+        }
+    }
+
     fn dismiss_chat_error(&mut self, empty: bool, window: &mut Window, cx: &mut Context<Self>) {
         let blocked = self.session.error_banner.as_deref().and_then(ProviderBlock::from_detail).is_some();
         let review = self.can_review_cloud_account();
@@ -1222,7 +1247,7 @@ impl MobileApp {
             // A missing explicit pin is not permission to switch accounts,
             // resend the prompt, or replace the current connection.
             window.blur(cx);
-            self.model_picker = true;
+            self.open_model_picker(None, cx);
         } else if !blocked && (empty || matches!(self.session.phase, ConnectionPhase::Failed { .. })) {
             self.reconnect(cx);
         }
@@ -1865,7 +1890,7 @@ impl MobileApp {
         // A known slash command runs in the app or on the gateway. Any other
         // text that starts with a slash goes out as a prompt.
         if self.attach.pending.is_empty() {
-            match self.run_slash_command(&text) {
+            match self.run_slash_command(&text, cx) {
                 composer_commands::SlashOutcome::NotACommand => {}
                 composer_commands::SlashOutcome::Ran => {
                     self.composer.update(cx, |t, cx| t.set_text("", cx));
@@ -2613,7 +2638,7 @@ impl MobileApp {
                     .child(div().w(px(15.)).h(px(1.5)).rounded_full().bg(t.text_strong))
                     .child(div().w(px(15.)).h(px(1.5)).rounded_full().bg(t.text_strong))
                     .child(div().w(px(15.)).h(px(1.5)).rounded_full().bg(t.text_strong))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         if overview {
                             if !this.map.interactive() { return; }
                             this.map.set_open(false);
@@ -4478,11 +4503,37 @@ impl MobileApp {
         use jcode_mobile_core::routes::{method_label, route_spec};
         let current_model = self.session.model_name.clone().unwrap_or_default();
         let current_provider = self.session.provider_name.clone().unwrap_or_default();
-        let mut rows = div().flex().flex_col().gap(px(2.));
         let routes = &self.session.routes;
+        let filter = self
+            .model_filter
+            .as_ref()
+            .map(|input| input.read(cx).text().trim().to_lowercase())
+            .unwrap_or_default();
+        let matches_filter = |r: &jcode_mobile_core::jcode_sdk::ModelRouteInfo| {
+            filter.is_empty()
+                || r.model.to_lowercase().contains(&filter)
+                || r.provider.to_lowercase().contains(&filter)
+                || method_label(r).to_lowercase().contains(&filter)
+        };
+        let route_row = |id: (&'static str, usize), r: &jcode_mobile_core::jcode_sdk::ModelRouteInfo| {
+            let selected = r.model == current_model && r.provider.eq_ignore_ascii_case(&current_provider);
+            let detail = [
+                method_label(r),
+                if r.available { "" } else { r.detail.as_str() },
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            picker_row(id, r.provider.clone(), detail, selected, r.available, t)
+        };
+        let mut rows = div().flex().flex_col().gap(px(2.));
         if routes.is_empty() {
             // Older servers: only bare model names.
             for (i, m) in self.session.available_models.iter().enumerate() {
+                if !filter.is_empty() && !m.to_lowercase().contains(&filter) {
+                    continue;
+                }
                 let spec = m.clone();
                 let selected = *m == current_model;
                 rows = rows.child(
@@ -4492,52 +4543,104 @@ impl MobileApp {
                 );
             }
         }
-        // Usable routes first, grouped by model. A tap on a dead route cannot
-        // switch the session, so it must not sit above the working ones. The
-        // row id stays the route's own index.
-        let mut order: Vec<usize> = (0..routes.len()).collect();
-        let usable = |model: &str| routes.iter().any(|r| r.model == model && r.available);
-        order.sort_by(|&a, &b| {
-            let (left, right) = (&routes[a], &routes[b]);
-            (!usable(&left.model), left.model.as_str(), !left.available, a)
-                .cmp(&(!usable(&right.model), right.model.as_str(), !right.available, b))
+        // The current route first, then up to four recently used ones, then
+        // one section per provider with the current provider on top. A route
+        // the server cannot serve waits behind the toggle at the end.
+        let mut sections: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut shown: Vec<usize> = Vec::new();
+        let current = routes.iter().position(|r| {
+            r.model == current_model && r.provider.eq_ignore_ascii_case(&current_provider)
         });
-        let mut last_model = String::new();
-        for i in order {
-            let r = &routes[i];
-            if r.model != last_model {
-                last_model = r.model.clone();
-                rows = rows.child(
-                    label(r.model.clone(), t.text_strong, 13.)
-                        .pt(px(10.))
-                        .pb(px(2.))
-                        .px(px(4.)),
-                );
+        if let Some(index) = current.filter(|&index| matches_filter(&routes[index])) {
+            sections.push(("Current".into(), vec![index]));
+            shown.push(index);
+        }
+        let mut recent = Vec::new();
+        for spec in self.prefs.recent_models.iter() {
+            if recent.len() >= 4 {
+                break;
             }
-            let spec = route_spec(r);
-            let selected =
-                r.model == current_model && r.provider.eq_ignore_ascii_case(&current_provider);
-            let detail = [
-                method_label(r),
-                if r.available { "" } else { r.detail.as_str() },
-            ]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-            let row = picker_row(
-                ("route", i),
-                r.provider.clone(),
-                detail,
-                selected,
-                r.available,
-                t,
+            let Some(index) = routes.iter().position(|r| route_spec(r) == *spec) else { continue };
+            if shown.contains(&index) || recent.contains(&index) || !matches_filter(&routes[index]) {
+                continue;
+            }
+            recent.push(index);
+        }
+        if !recent.is_empty() {
+            shown.extend(recent.iter().copied());
+            sections.push(("Recent".into(), recent));
+        }
+        let mut providers: Vec<&str> = Vec::new();
+        for r in routes.iter() {
+            if !providers.iter().any(|p| p.eq_ignore_ascii_case(&r.provider)) {
+                providers.push(r.provider.as_str());
+            }
+        }
+        let current_provider_first = |a: &&str, b: &&str| {
+            let rank = |p: &str| !p.eq_ignore_ascii_case(&current_provider);
+            rank(a).cmp(&rank(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+        };
+        providers.sort_by(current_provider_first);
+        let mut hidden = 0usize;
+        for provider in providers {
+            let mut list = Vec::new();
+            for (index, r) in routes.iter().enumerate() {
+                if !r.provider.eq_ignore_ascii_case(provider) || shown.contains(&index) {
+                    continue;
+                }
+                if !matches_filter(r) {
+                    continue;
+                }
+                if !r.available && !self.model_show_unavailable {
+                    hidden += 1;
+                    continue;
+                }
+                list.push(index);
+            }
+            if list.is_empty() {
+                continue;
+            }
+            let title = if provider.trim().is_empty() { "Other".to_string() } else { provider.to_string() };
+            sections.push((title, list));
+        }
+        for (title, list) in sections {
+            rows = rows.child(
+                label(title, t.text_secondary, 11.).px(px(6.)).pt(px(10.)).pb(px(2.)),
             );
-            rows = rows.child(if r.available {
-                row.on_click(cx.listener(move |this, _, _, cx| this.pick_model(spec.clone(), cx)))
-            } else {
-                row
-            });
+            for index in list {
+                let r = &routes[index];
+                let spec = route_spec(r);
+                let row = route_row(("route", index), r);
+                rows = rows.child(if r.available {
+                    row.on_click(cx.listener(move |this, _, _, cx| this.pick_model(spec.clone(), cx)))
+                } else {
+                    row
+                });
+            }
+        }
+        if hidden > 0 {
+            rows = rows.child(
+                picker_row(
+                    ("unavailable", 0),
+                    format!("Show {hidden} unavailable"),
+                    String::new(),
+                    false,
+                    true,
+                    t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.model_show_unavailable = true;
+                    cx.notify();
+                })),
+            );
+        } else if self.model_show_unavailable && !routes.is_empty() {
+            rows = rows.child(
+                picker_row(("unavailable", 1), "Hide unavailable".into(), String::new(), false, true, t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.model_show_unavailable = false;
+                        cx.notify();
+                    })),
+            );
         }
         let empty = routes.is_empty() && self.session.available_models.is_empty();
         div()
@@ -4591,6 +4694,23 @@ impl MobileApp {
                             .child(label("Model", t.text_strong, 16.).px(px(16.)).pt(px(8.))),
                     )
                     .child(self.render_effort_row(t, cx))
+                    .when_some(self.model_filter.as_ref(), |d, input| {
+                        d.child(
+                            div()
+                                .id("model-filter")
+                                .debug_selector(|| "model-filter".into())
+                                .mx(px(12.))
+                                .mb(px(6.))
+                                .px(px(10.))
+                                .h(px(34.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(10.))
+                                .bg(t.surface)
+                                .text_size(px(13.))
+                                .child(input.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .id("picker-list")
@@ -4641,6 +4761,13 @@ impl MobileApp {
         };
         if !unchanged {
             haptics::play(Haptic::Selection);
+        }
+        // Remember the route for the Recent section of the sheet.
+        self.prefs.recent_models.retain(|done| done != &spec);
+        self.prefs.recent_models.insert(0, spec.clone());
+        self.prefs.recent_models.truncate(8);
+        if !self.offline {
+            let _ = PrefsStore::default_location().save(&self.prefs);
         }
         self.send(|id| Request::SetModel { id, model: spec });
         cx.notify();
@@ -5207,6 +5334,7 @@ impl MobileApp {
             &self.transfer_input,
         ]
         .into_iter()
+        .chain(self.model_filter.iter())
         .find(|input| input.read(cx).is_focused(window))
         .cloned()
         .or_else(|| self.pairing.as_ref().and_then(|form| form.focused(window, cx)))

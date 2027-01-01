@@ -28,6 +28,10 @@ pub struct Prefs {
     /// Older builds wrote true for Off, but omitted the key entirely for Auto.
     #[serde(skip_serializing_if = "is_true")]
     pub disable_bluetooth_mic: bool,
+    /// Route specs picked on this device, newest first. The model sheet
+    /// offers the first four.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_models: Vec<String>,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -43,6 +47,7 @@ impl Default for Prefs {
             follow_ring: false,
             wearables: false,
             disable_bluetooth_mic: true,
+            recent_models: Vec::new(),
         }
     }
 }

@@ -572,7 +572,7 @@ impl MobileApp {
                                 if !this.model_picker {
                                     haptics::play(Haptic::Light);
                                 }
-                                this.model_picker = true;
+                                this.open_model_picker(None, cx);
                             }
                             cx.notify();
                         }))

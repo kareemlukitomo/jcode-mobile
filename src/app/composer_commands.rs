@@ -17,6 +17,9 @@ pub(in crate::app) const COMMANDS: [(&str, &str); 8] = [
     ("help", "List these commands"),
 ];
 
+/// Effort values the gateway accepts, as the model sheet offers them.
+const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
 pub(super) enum SlashOutcome {
     /// Ordinary text. Send it as a prompt.
     NotACommand,
@@ -53,15 +56,17 @@ impl MobileApp {
 
     /// Run a slash command. Unknown names return `NotACommand` so the prompt
     /// still reaches the agent.
-    pub(super) fn run_slash_command(&mut self, text: &str) -> SlashOutcome {
+    pub(super) fn run_slash_command(
+        &mut self,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> SlashOutcome {
         let Some(rest) = text.trim().strip_prefix('/') else {
             return SlashOutcome::NotACommand;
         };
-        let name = rest
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let mut parts = rest.split_whitespace();
+        let name = parts.next().unwrap_or("").to_ascii_lowercase();
+        let argument = parts.next().unwrap_or("").to_owned();
         match name.as_str() {
             "compact" => {
                 haptics::play(Haptic::Selection);
@@ -73,10 +78,25 @@ impl MobileApp {
                 self.send(|id| Request::Clear { id });
                 SlashOutcome::Ran
             }
-            "model" | "effort" => {
+            "model" => {
                 haptics::play(Haptic::Light);
-                self.model_picker = true;
+                // `/model deepseek` opens the sheet with the filter filled.
+                self.open_model_picker((!argument.is_empty()).then_some(argument.as_str()), cx);
                 SlashOutcome::Ran
+            }
+            "effort" => {
+                let effort = argument.to_ascii_lowercase();
+                if EFFORTS.contains(&effort.as_str()) {
+                    haptics::play(Haptic::Selection);
+                    let value = effort.clone();
+                    self.send(|id| Request::SetReasoningEffort { id, effort });
+                    self.session.reasoning_effort = Some(value);
+                    SlashOutcome::Ran
+                } else {
+                    haptics::play(Haptic::Light);
+                    self.open_model_picker(None, cx);
+                    SlashOutcome::Ran
+                }
             }
             "usage" => {
                 // The report shows in the transcript once the server answers.
@@ -94,7 +114,7 @@ impl MobileApp {
 
     /// Complete a command from the editor.
     fn complete_slash(&mut self, command: &str, cx: &mut Context<Self>) -> SlashOutcome {
-        let outcome = self.run_slash_command(command);
+        let outcome = self.run_slash_command(command, cx);
         match &outcome {
             SlashOutcome::Fill(text) => {
                 let text = text.clone();

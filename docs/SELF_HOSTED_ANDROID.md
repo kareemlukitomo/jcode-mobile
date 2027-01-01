@@ -77,11 +77,15 @@ When the server reloads the session during a turn, it sends `session_recovery`. 
 Type `/` in the composer to see the command list. A tap runs the command and clears the composer.
 
 1. `compact`, `clear` and `usage` run on the server for the current session. The `usage` reply appears as a notice in the transcript.
-2. `model` and `effort` open the model sheet. Its effort chips run the selected value on the server, and the sheet lists usable routes first.
+2. `model` and `effort` open the model sheet. `model <text>` fills its filter, and `effort <value>` sets the effort at once.
 3. `context`, `skills` and `memory` ask the server and show its answer as a notice in the transcript.
 4. `help` leaves `/` in the composer so the list stays open.
 
 Any other text that starts with a slash is sent to the agent as a normal prompt.
+
+## Model sheet
+
+The sheet lists the current route first, then up to four recently used routes from this device, then one section per provider with the current provider on top. The filter field narrows the list by model, provider or method. Routes the server cannot serve wait behind a "Show N unavailable" row. The effort chips sit under the title; only the handle and the title drag the sheet.
 
 ## Checks on the phone
 
