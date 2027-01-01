@@ -30,33 +30,20 @@ pub enum PairLinkError {
     /// A `jcode://` link for another screen, for example a session.
     NotPair,
     /// A pairing link with a missing or malformed value.
-    Incomplete(Host, Port, Code),
+    Incomplete(Problem),
 }
 
-/// Which value of the link was missing or malformed.
+/// The value of a pairing link that is missing or malformed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Host {
-    Missing,
-    Invalid,
-    NotHttps,
+pub enum Problem {
+    HostMissing,
+    HostInvalid,
+    HostNotHttps,
+    PortInvalid,
+    CodeMissing,
+    CodeInvalid,
 }
 
-/// Which value of the link was missing or malformed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Port {
-    Missing,
-    Invalid,
-}
-
-/// Which value of the link was missing or malformed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Code {
-    Missing,
-    Invalid,
-}
-
-/// `Incomplete(host, port, code)` reads badly, so the enum above only marks the
-/// field that failed. See `PairLinkError::message` for the user text.
 impl PairLinkError {
     /// Plain English text for the pairing banner. No em dashes.
     pub fn message(&self) -> &'static str {
@@ -70,25 +57,22 @@ impl PairLinkError {
             Self::NotPair => {
                 "This QR code is for another Jcode screen. Show the QR code that jcode-pair prints on the server."
             }
-            Self::Incomplete(Host::Missing, _, _) => {
+            Self::Incomplete(Problem::HostMissing) => {
                 "This pairing QR code has no server address. Run jcode-pair on the server again."
             }
-            Self::Incomplete(_, Port::Missing, _) => {
-                "This pairing QR code has no port. Run jcode-pair on the server again."
-            }
-            Self::Incomplete(_, _, Code::Missing) => {
-                "This pairing QR code has no pairing code. Run jcode-pair on the server again."
-            }
-            Self::Incomplete(Host::Invalid, _, _) => {
+            Self::Incomplete(Problem::HostInvalid) => {
                 "This pairing QR code has an invalid server address. Run jcode-pair on the server again."
             }
-            Self::Incomplete(Host::NotHttps, _, _) => {
+            Self::Incomplete(Problem::HostNotHttps) => {
                 "This pairing QR code does not use HTTPS. Run jcode-pair with an HTTPS gateway address."
             }
-            Self::Incomplete(_, Port::Invalid, _) => {
+            Self::Incomplete(Problem::PortInvalid) => {
                 "This pairing QR code has an invalid port. Run jcode-pair on the server again."
             }
-            Self::Incomplete(_, _, Code::Invalid) => {
+            Self::Incomplete(Problem::CodeMissing) => {
+                "This pairing QR code has no pairing code. Run jcode-pair on the server again."
+            }
+            Self::Incomplete(Problem::CodeInvalid) => {
                 "This pairing QR code has an invalid pairing code. Run jcode-pair on the server again."
             }
         }
@@ -173,22 +157,22 @@ pub fn parse(text: &str) -> Result<PairLink, PairLinkError> {
         };
         if slot.is_some() {
             // A duplicated value is ambiguous. Never guess which one to use.
-            let error = match key {
-                "host" => PairLinkError::Incomplete(Host::Invalid, Port::Missing, Code::Missing),
-                "port" => PairLinkError::Incomplete(Host::Missing, Port::Invalid, Code::Missing),
-                _ => PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Invalid),
+            let problem = match key {
+                "host" => Problem::HostInvalid,
+                "port" => Problem::PortInvalid,
+                _ => Problem::CodeInvalid,
             };
-            return Err(error);
+            return Err(PairLinkError::Incomplete(problem));
         }
         *slot = Some(value);
     }
-    let host = host.ok_or(PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing))?;
+    let host = host.ok_or(PairLinkError::Incomplete(Problem::HostMissing))?;
     let host = normalize_host(&host)?;
     let port = match port {
         Some(port) => parse_port(&port)?,
         None => 443,
     };
-    let code = code.ok_or(PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing))?;
+    let code = code.ok_or(PairLinkError::Incomplete(Problem::CodeMissing))?;
     let code = normalize_code(&code)?;
     Ok(PairLink { host, port, code })
 }
@@ -234,17 +218,17 @@ fn percent_decode(value: &str) -> String {
 /// Lowercase DNS name or IPv4 address. A value with a scheme, a path, a port,
 /// credentials, a query or a space is rejected.
 fn normalize_host(raw: &str) -> Result<String, PairLinkError> {
-    let invalid = PairLinkError::Incomplete(Host::Invalid, Port::Missing, Code::Missing);
+    let invalid = PairLinkError::Incomplete(Problem::HostInvalid);
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err(PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing));
+        return Err(PairLinkError::Incomplete(Problem::HostMissing));
     }
     if raw.len() > MAX_HOST_BYTES {
         return Err(invalid);
     }
     let lower = raw.to_ascii_lowercase();
     if lower.starts_with("http://") {
-        return Err(PairLinkError::Incomplete(Host::NotHttps, Port::Missing, Code::Missing));
+        return Err(PairLinkError::Incomplete(Problem::HostNotHttps));
     }
     if lower.contains("://") {
         return Err(invalid);
@@ -270,32 +254,30 @@ fn normalize_host(raw: &str) -> Result<String, PairLinkError> {
 }
 
 fn parse_port(raw: &str) -> Result<u16, PairLinkError> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Err(PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing));
-    }
+    // A value with spaces, a sign, digits of another base or more than five
+    // characters is never a port.
     if raw.len() > 5 || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(PairLinkError::Incomplete(Host::Missing, Port::Invalid, Code::Missing));
+        return Err(PairLinkError::Incomplete(Problem::PortInvalid));
     }
     match raw.parse::<u32>() {
         Ok(port) if (1..=65535).contains(&port) => Ok(port as u16),
-        _ => Err(PairLinkError::Incomplete(Host::Missing, Port::Invalid, Code::Missing)),
+        _ => Err(PairLinkError::Incomplete(Problem::PortInvalid)),
     }
 }
 
 fn normalize_code(raw: &str) -> Result<String, PairLinkError> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err(PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing));
+        return Err(PairLinkError::Incomplete(Problem::CodeMissing));
     }
     if raw.len() > MAX_CODE_BYTES {
-        return Err(PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Invalid));
+        return Err(PairLinkError::Incomplete(Problem::CodeInvalid));
     }
     if !raw
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err(PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Invalid));
+        return Err(PairLinkError::Incomplete(Problem::CodeInvalid));
     }
     Ok(raw.to_owned())
 }
@@ -384,23 +366,27 @@ mod tests {
     fn rejects_missing_values() {
         assert_eq!(
             parse("jcode://pair?port=443&code=1").unwrap_err(),
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing)
+            PairLinkError::Incomplete(Problem::HostMissing)
         );
         assert_eq!(
             parse("jcode://pair?host=&port=443&code=1").unwrap_err(),
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing)
+            PairLinkError::Incomplete(Problem::HostMissing)
         );
         assert_eq!(
             parse("jcode://pair?host=a.example.org&port=443").unwrap_err(),
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing)
+            PairLinkError::Incomplete(Problem::CodeMissing)
         );
         assert_eq!(
             parse("jcode://pair?host=a.example.org&port=443&code=").unwrap_err(),
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing)
+            PairLinkError::Incomplete(Problem::CodeMissing)
+        );
+        assert_eq!(
+            parse("jcode://pair?host=a.example.org&port=&code=1").unwrap_err(),
+            PairLinkError::Incomplete(Problem::PortInvalid)
         );
         assert_eq!(
             parse("jcode://pair").unwrap_err(),
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing)
+            PairLinkError::Incomplete(Problem::HostMissing)
         );
         // A port is optional and defaults to HTTPS.
         let link = parse("jcode://pair?host=a.example.org&code=123456").unwrap();
@@ -411,6 +397,7 @@ mod tests {
     fn rejects_a_bad_host() {
         for host in [
             "a.example.org:8443",
+            "http://a.example.org",
             "https://a.example.org",
             "user@a.example.org",
             "a.example.org/path",
@@ -430,7 +417,7 @@ mod tests {
             assert!(
                 matches!(
                     error,
-                    PairLinkError::Incomplete(Host::Invalid | Host::NotHttps, _, _)
+                    PairLinkError::Incomplete(Problem::HostInvalid | Problem::HostNotHttps)
                 ),
                 "{text} gave {error:?}"
             );
@@ -442,7 +429,7 @@ mod tests {
         let long_label = format!("jcode://pair?host={label}.example.org&code=1");
         assert_eq!(
             parse(&long_label).unwrap_err(),
-            PairLinkError::Incomplete(Host::Invalid, Port::Missing, Code::Missing)
+            PairLinkError::Incomplete(Problem::HostInvalid)
         );
     }
 
@@ -452,7 +439,7 @@ mod tests {
             let text = format!("jcode://pair?host=a.example.org&port={port}&code=1");
             let error = parse(&text).unwrap_err();
             assert!(
-                matches!(error, PairLinkError::Incomplete(_, Port::Invalid, _)),
+                matches!(error, PairLinkError::Incomplete(Problem::PortInvalid)),
                 "{text} gave {error:?}"
             );
         }
@@ -470,7 +457,7 @@ mod tests {
             let text = format!("jcode://pair?host=a.example.org&port=443&code={code}");
             let error = parse(&text).unwrap_err();
             assert!(
-                matches!(error, PairLinkError::Incomplete(_, _, Code::Invalid)),
+                matches!(error, PairLinkError::Incomplete(Problem::CodeInvalid)),
                 "{text} gave {error:?}"
             );
         }
@@ -480,7 +467,7 @@ mod tests {
         );
         assert_eq!(
             parse(&long).unwrap_err(),
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Invalid)
+            PairLinkError::Incomplete(Problem::CodeInvalid)
         );
     }
 
@@ -506,7 +493,7 @@ mod tests {
         assert_eq!(parse(&"9".repeat(MAX_LINK_BYTES + 1)).unwrap_err(), PairLinkError::TooLong);
         assert_eq!(
             parse("jcode://pair?host=a.example.org&port=443&code=123%0A456").unwrap_err(),
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Invalid)
+            PairLinkError::Incomplete(Problem::CodeInvalid)
         );
         assert_eq!(
             parse("jcode://pair?host=a.example.org&port=443&code=1\n").unwrap().code(),
@@ -541,11 +528,11 @@ mod tests {
             PairLinkError::TooLong,
             PairLinkError::NotJcode,
             PairLinkError::NotPair,
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Missing),
-            PairLinkError::Incomplete(Host::Invalid, Port::Missing, Code::Missing),
-            PairLinkError::Incomplete(Host::NotHttps, Port::Missing, Code::Missing),
-            PairLinkError::Incomplete(Host::Missing, Port::Invalid, Code::Missing),
-            PairLinkError::Incomplete(Host::Missing, Port::Missing, Code::Invalid),
+            PairLinkError::Incomplete(Problem::HostMissing),
+            PairLinkError::Incomplete(Problem::HostInvalid),
+            PairLinkError::Incomplete(Problem::HostNotHttps),
+            PairLinkError::Incomplete(Problem::PortInvalid),
+            PairLinkError::Incomplete(Problem::CodeInvalid),
         ];
         for error in &errors {
             let text = error.message();
