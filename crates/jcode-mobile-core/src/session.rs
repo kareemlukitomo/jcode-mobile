@@ -2369,8 +2369,6 @@ impl SessionState {
     ) {
         self.synced_todo_replay = None;
         let previous_base = self.hidden_user_prompts;
-        let provider = self.provider_name.clone().unwrap_or_default();
-        let history_context = history_context(&messages, self.hidden_user_prompts, &provider);
         self.hidden_user_prompts = if messages.first().is_some_and(|row| {
             row.role == "system"
                 && (row.content.starts_with("Earlier conversation compacted - ")
@@ -2380,6 +2378,10 @@ impl SessionState {
         } else {
             Some(0)
         };
+        // Read the context statistics after the stub is parsed: a measurement
+        // inside the hidden, pre-compaction part is stale.
+        let provider = self.provider_name.clone().unwrap_or_default();
+        let history_context = history_context(&messages, self.hidden_user_prompts, &provider);
         let same_session = self.session_id.as_ref().is_none_or(|id| id == &session_id);
         if !same_session {
             self.forget_session();
