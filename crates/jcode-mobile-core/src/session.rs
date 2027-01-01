@@ -1016,6 +1016,8 @@ pub struct SessionState {
     checking_send: Option<u64>,
     /// Rows the server history proved it never received, with retry text.
     unsent_sends: HashMap<u64, String>,
+    /// A reload continuation the server asked this client to send. Take it.
+    recovery_continuation: Option<String>,
     /// System notifications for the shell to post (drain after `apply`).
     pub alerts: Vec<Alert>,
     local_turn: LocalTurn,
@@ -1095,6 +1097,7 @@ impl Default for SessionState {
             awaiting_accept: None,
             checking_send: None,
             unsent_sends: HashMap::new(),
+            recovery_continuation: None,
             alerts: vec![],
             local_turn: LocalTurn::default(),
             todo_state: None,
@@ -1482,6 +1485,7 @@ impl SessionState {
                 self.is_reasoning = false;
                 self.error_banner = None;
                 self.forget_sends();
+                self.recovery_continuation = None;
             }
             LocalIntent::Reset => {
                 let next_id = self.next_id;
@@ -1720,6 +1724,7 @@ impl SessionState {
         self.account_masked_email = None;
         self.account_usage.clear();
         self.account_usage_received = None;
+        self.recovery_continuation = None;
         self.forget_sends();
     }
 
@@ -2117,7 +2122,18 @@ impl SessionState {
                 self.alert(notification.clone(), None);
                 self.notice(NoticeKind::Notification, notification)
             }
-            SessionRecovery { reconnect_notice: Some(n), .. } => self.notice(NoticeKind::Info, n),
+            SessionRecovery { session_id, continuation_message, reconnect_notice } => {
+                if self.session_id.as_ref().is_none_or(|id| id == &session_id)
+                    && !continuation_message.trim().is_empty()
+                {
+                    // A server reload interrupted a running turn. The shell
+                    // sends this hidden continuation once the link is up.
+                    self.recovery_continuation = Some(continuation_message);
+                }
+                if let Some(notice) = reconnect_notice {
+                    self.notice(NoticeKind::Info, notice);
+                }
+            }
             BackgroundProgress { label, summary, done, .. } => {
                 self.status_detail = if done { None } else { Some(format!("{label}: {summary}")) }
             }
@@ -4832,6 +4848,26 @@ mod tests {
         assert!(s.images.is_empty());
         assert_eq!(format!("{:?}", photo(5)), "SessionImage(image/jpeg, 3 bytes)");
         assert_eq!(photo(5).wire(), ("image/jpeg".into(), "/9gF".into()));
+    }
+
+    #[test]
+    fn send_delivery_recovery_continuation_is_kept_for_its_session() {
+        let mut s = SessionState::default();
+        s.session_id = Some(sid());
+        ev(&mut s, E::SessionRecovery {
+            session_id: "other".into(),
+            continuation_message: "continue".into(),
+            reconnect_notice: None,
+        });
+        assert!(s.take_recovery_continuation().is_none());
+        ev(&mut s, E::SessionRecovery {
+            session_id: sid(),
+            continuation_message: "continue the task".into(),
+            reconnect_notice: Some("Reloaded".into()),
+        });
+        assert_eq!(s.take_recovery_continuation().as_deref(), Some("continue the task"));
+        assert!(s.take_recovery_continuation().is_none());
+        assert!(s.notices.iter().any(|n| n.message == "Reloaded"));
     }
 
     #[test]

@@ -135,6 +135,9 @@ pub enum Request {
     Message { id: u64, content: String },
     /// A prompt with attached photos or videos. Base64 encoding happens on the wire.
     MessageWithImages { id: u64, content: String, images: Vec<SessionImage> },
+    /// A hidden continuation that resumes an interrupted turn. It adds no
+    /// user row to the transcript and waits for no acknowledgement.
+    SystemReminder { id: u64, content: String },
     Cancel { id: u64 },
     SoftInterrupt { id: u64, content: String, urgent: bool },
     SoftInterruptWithImages { id: u64, content: String, images: Vec<SessionImage>, urgent: bool },
@@ -1433,6 +1436,7 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Request::Message { .. } | Request::MessageWithImages { .. } => "message",
+            Request::SystemReminder { .. } => "system_reminder",
             Request::Cancel { .. } => "cancel",
             Request::SoftInterrupt { .. } | Request::SoftInterruptWithImages { .. } => "soft_interrupt",
             Request::CancelSoftInterrupts { .. } => "cancel_soft_interrupts",
@@ -1474,6 +1478,9 @@ fn execute(client: &JcodeClient, sid: &str, mut request: Request) -> Option<ApiE
     let result = match request {
         Request::Message { content, .. } | Request::MessageWithImages { content, .. } => {
             client.send_message(sid, &content, wire, None).map(|_| None)
+        }
+        Request::SystemReminder { content, .. } => {
+            client.send_system_reminder(sid, &content).map(|_| None)
         }
         Request::SoftInterruptWithImages { id, content, urgent, .. }
         | Request::SoftInterrupt { id, content, urgent } => client.request(A::SoftInterrupt {

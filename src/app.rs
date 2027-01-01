@@ -1681,6 +1681,14 @@ impl MobileApp {
                                 {
                                     connection.send(|id| Request::AccountUsage { id });
                                 }
+                                // A reload interrupted this tab's turn. The
+                                // hidden continuation resumes it on the link.
+                                if p.session.phase == ConnectionPhase::Connected
+                                    && let Some(reminder) = p.session.take_recovery_continuation()
+                                    && let Some(connection) = &p.connection
+                                {
+                                    connection.send(|id| Request::SystemReminder { id, content: reminder });
+                                }
                                 for a in p.session.alerts.drain(..) {
                                     crate::notify::post(&a);
                                 }
@@ -1718,6 +1726,13 @@ impl MobileApp {
                         ios_feel::turn_haptic(was, &this.session);
                         if std::mem::take(&mut this.session.account_usage_wanted) {
                             this.send(|id| Request::AccountUsage { id });
+                        }
+                        // A server reload interrupted the running turn. Send
+                        // the hidden continuation once the link is attached.
+                        if this.session.phase == ConnectionPhase::Connected
+                            && let Some(reminder) = this.session.take_recovery_continuation()
+                        {
+                            this.send(|id| Request::SystemReminder { id, content: reminder });
                         }
                         for a in this.session.alerts.drain(..) {
                             crate::notify::post(&a);

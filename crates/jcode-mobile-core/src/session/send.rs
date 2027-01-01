@@ -101,6 +101,12 @@ impl SessionState {
         Some((row.text, self.take_draft_media(entry)))
     }
 
+    /// A hidden continuation that resumes a turn the server reload
+    /// interrupted. The shell sends it once the link is up.
+    pub fn take_recovery_continuation(&mut self) -> Option<String> {
+        self.recovery_continuation.take()
+    }
+
     pub(super) fn forget_sends(&mut self) {
         self.awaiting_accept = None;
         self.checking_send = None;

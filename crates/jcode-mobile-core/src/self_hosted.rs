@@ -1571,6 +1571,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(events.lock().unwrap().iter().any(|e| e == "ping"), "{:?}", events.lock().unwrap());
+        // The SDK keeps the shutdown handle across split. A dropped one closes
+        // the socket on purpose.
+        let _stop = transport.shutdown_handle().expect("shutdown handle");
         // The pong arrived, so a request still crosses the link afterwards.
         let (mut reader, mut writer) = transport.split().expect("split");
         writer.write_all(b"{\"req\":\"ping\",\"id\":1}\n").unwrap();
@@ -1595,6 +1598,7 @@ mod tests {
             write: Duration::from_secs(2),
         };
         let transport = connect_inner(&server, true, live).expect("transport");
+        let _stop = transport.shutdown_handle().expect("shutdown handle");
         let (mut reader, writer) = transport.split().expect("split");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1619,6 +1623,7 @@ mod tests {
             write: Duration::from_secs(2),
         };
         let transport = connect_inner(&server, true, live).expect("transport");
+        let _stop = transport.shutdown_handle().expect("shutdown handle");
         let (mut reader, mut writer) = transport.split().expect("split");
         std::thread::sleep(Duration::from_millis(250));
         writer.write_all(b"{\"req\":\"ping\",\"id\":7}\n").unwrap();
