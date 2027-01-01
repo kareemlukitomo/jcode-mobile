@@ -1274,4 +1274,80 @@ mod tests {
         assert_eq!(seen.iter().filter(|r| *r == "hello").count(), 2, "{seen:?}");
         let _ = thread.join();
     }
+
+    /// A device revoked while a chat is open gets one fatal reason with the
+    /// pairing text. It does not retry and it does not send a second hello.
+    #[test]
+    fn revoked_pairing_during_a_chat_fails_with_the_pairing_text() {
+        use crate::{Connection, ConnectionOutput, ConnectionPhase};
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
+        let requests: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorded = requests.clone();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                addr_tx.send(listener.local_addr().unwrap()).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                use futures::{SinkExt, StreamExt};
+                let (mut sink, mut stream) = ws.split();
+                while let Some(Ok(Message::Text(text))) = stream.next().await {
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    let req = frame["req"].as_str().unwrap_or("").to_string();
+                    recorded.lock().unwrap().push(req.clone());
+                    let id = frame["id"].as_u64().unwrap_or(0);
+                    let reply = match req.as_str() {
+                        "hello" => json!({"v":1,"reply_to":id,"ev":"hello_ok","version":1,"server":"fake"}),
+                        "create_session" => json!({"v":1,"reply_to":id,"ev":"attached","session":{"session_id":"s1","status":"idle"}}),
+                        "attach_session" => json!({"v":1,"reply_to":id,"ev":"attached","session":{"session_id":frame["session_id"],"status":"idle"}}),
+                        "get_history" => json!({"v":1,"reply_to":id,"ev":"history","session_id":frame["session_id"],"messages":[]}),
+                        "list_sessions" => json!({"v":1,"reply_to":id,"ev":"sessions","sessions":[]}),
+                        "ping" => json!({"v":1,"reply_to":id,"ev":"pong"}),
+                        _ => json!({"v":1,"reply_to":id,"ev":"ok"}),
+                    };
+                    if sink.send(Message::Text(reply.to_string())).await.is_err() {
+                        break;
+                    }
+                    if req == "get_history" {
+                        // The server revoked this device and closes the link.
+                        let _ = sink.send(Message::Close(None)).await;
+                        break;
+                    }
+                }
+                // The next dial is refused before the WebSocket upgrade.
+                let (mut socket, _) = listener.accept().await.unwrap();
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut head = vec![0u8; 1024];
+                let _ = socket.read(&mut head).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            });
+        });
+        let addr = addr_rx.recv().unwrap();
+        let server = server_with(&format!("http://{addr}/"), "tok", "/srv");
+        let mut config = config(&server);
+        config.base_backoff = Duration::from_millis(10);
+        let (connection, output) = Connection::start_with_channel(config, None);
+        let mut connected = 0;
+        let mut failure = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline && failure.is_none() {
+            match output.recv_timeout(Duration::from_millis(200)) {
+                Ok(ConnectionOutput::Phase(ConnectionPhase::Connected)) => connected += 1,
+                Ok(ConnectionOutput::Phase(ConnectionPhase::Failed { reason })) => failure = Some(reason),
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => break,
+            }
+        }
+        connection.stop();
+        let reason = failure.expect("a revoked device must fail");
+        assert!(reason.contains("rejected this device's pairing"), "{reason}");
+        assert_eq!(connected, 1, "a revoked device must not reconnect");
+        let seen = requests.lock().unwrap().clone();
+        assert_eq!(seen.iter().filter(|r| *r == "hello").count(), 1, "{seen:?}");
+        let _ = thread.join();
+    }
 }
