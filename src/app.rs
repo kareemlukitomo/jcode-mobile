@@ -2123,6 +2123,17 @@ fn gesture_map(t: &Theme) -> gpui::Div {
         .child(label("Voice: pull up from the input line and speak, even while reading older messages. Lift or slide back down to send. Tap × to discard.", t.text_secondary, 12.))
 }
 
+/// The app text font with the emoji family behind it. The text font carries
+/// no emoji glyphs, so the fallback draws an emoji instead of an empty box.
+pub(crate) fn base_font() -> gpui::Font {
+    gpui::Font {
+        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
+            "Noto Emoji".to_string(),
+        ])),
+        ..gpui::font(FONT)
+    }
+}
+
 fn label(text: impl Into<SharedString>, color: Hsla, size: f32) -> gpui::Div {
     div()
         .text_size(crate::system::fs(size))
@@ -5146,7 +5157,7 @@ impl Render for MobileApp {
             .flex_col()
             .bg(if viewing { gpui::black() } else { t.background })
             .text_color(t.text)
-            .font_family(FONT)
+            .font(base_font())
             .pt(px(top))
             .pb(px(bottom))
             .overflow_hidden()

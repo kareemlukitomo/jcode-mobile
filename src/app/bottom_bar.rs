@@ -119,8 +119,7 @@ impl MobileApp {
             .flex_col()
             .flex_none()
             .min_w_0()
-            .w_full()
-            .px(px(12.));
+            .w_full();
         // The question takes the two rows the bar already has, so the chat
         // never moves while it is open.
         if self.bar_confirm {

@@ -99,7 +99,7 @@ Row 1 reads the server version, the model, the effort and the account limits as 
 
 The version comes from `GET /health` and the app reads it on each connect and on each return to the foreground. The same reply carries the `git` flag, and the app shows the Git cell only when that flag is true. An older gateway reports no flag, so the cell stays out. A 404 answer to `GET /git` names a missing folder, not an old gateway. The Git cell comes from `GET /git` in the terminal footer form, such as `master +1 ~1 ?1 ↑2 ↓1`. A zero count stays out. The app reads Git on attach, when a turn ends, on return to the foreground and when the sheet opens. No timer polls it.
 
-Each row is one text line in a 22 point band. Both rows together take 44 points, and the cells reach 6 points beyond their band as a touch area with no layout height: row 1 up toward the composer edge and row 2 down toward the screen edge.
+The bar sits inside the composer insets, so its rows line up with the editor and never run past the right margin. Each row is one text line in a 22 point band. Both rows together take 44 points, and the cells reach 6 points beyond their band as a touch area with no layout height: row 1 up toward the composer edge and row 2 down toward the screen edge.
 
 A tap on the model or the effort opens the model sheet, a tap on a limit sends `/usage`, a tap on the folder opens the folder sheet, a tap on the session copies the shown name and a tap on the Git state opens the changes sheet.
 
@@ -114,6 +114,10 @@ The context use comes from the history reply. The last assistant row with `respo
 Git is read on attach, when a turn ends, on return to the foreground, when the sheet opens and whenever the shown session changes. The last answer stays per session, so a switch shows it at once and the fresh read replaces it. No timer polls it.
 
 A route that needs a browser, such as a `chatgpt-web` route, cannot serve a session. The model sheet never offers it and never lists it under Recent. It reads only behind the "Show N unavailable" row and cannot be picked there.
+
+## Emoji
+
+The text font carries no emoji glyphs. The app bundles Noto Emoji (SIL Open Font License, same as the text font) and names it as the fallback family of the root style, so an emoji such as ⏳ or 😀 draws as a glyph instead of an empty box. The fallback is monochrome, so it takes the text color.
 
 ## Known reporting
 
@@ -167,3 +171,5 @@ Run these checks on the signed preview build with a live gateway. Report the bui
 42. Compact the chat. Make sure that the context cell hides until the next turn measures again.
 43. Switch to the light theme. Make sure that the amber and the red read clearly on the light background and that the status bar icons are dark.
 44. Tap a subfolder in the folder sheet and then Use this folder. Make sure that the chat uses that folder and that the sheet closes.
+45. Send a message with ⏳ and 😀 in it. Make sure that both draw as glyphs and not as empty boxes, in the transcript, in the composer and in the drawer title.
+46. Look at the right edge of row 2 with a long title. Make sure that the context cell sits inside the composer margin and that the title ends in an ellipsis.

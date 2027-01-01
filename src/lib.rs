@@ -56,6 +56,9 @@ fn load_fonts(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf")),
+        // Monochrome emoji. The text font has no emoji glyphs, so the root
+        // style names this family as the fallback.
+        Cow::Borrowed(include_bytes!("../assets/fonts/NotoEmoji.ttf")),
     ];
     cx.text_system()
         .add_fonts(fonts)
