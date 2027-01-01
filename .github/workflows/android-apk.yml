@@ -60,6 +60,7 @@ jobs:
           cargo +stable test --locked -p jcode-mobile-core --lib send_delivery_
           cargo +stable test --locked -p jcode-mobile-core --lib self_hosted_tabs_
           cargo +stable test --locked -p jcode-mobile-core --lib slash_command_
+          cargo +stable test --locked -p jcode-mobile-core --lib pair_link::
 
   build:
     if: github.repository == 'kareemlukitomo/jcode-mobile'
