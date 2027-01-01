@@ -1846,7 +1846,6 @@ impl SessionState {
                 self.account_usage_received = None;
                 self.account_usage.clear();
                 self.context_window = ContextWindow::default();
-                self.restore_context_window();
                 self.requested_home = false;
                 if self.session_id.as_deref() != Some(session.session_id.as_str()) {
                     if self.session_id.is_some() {
