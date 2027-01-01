@@ -179,7 +179,19 @@ impl MobileApp {
     /// A `jcode://pair` link from another app. The same confirmation applies:
     /// the address and code are filled in and the user must tap the button.
     pub(super) fn on_pair_link(&mut self, url: &str, cx: &mut Context<Self>) {
-        if self.offline || self.signed_in() {
+        if self.offline {
+            return;
+        }
+        if self.server.is_some() {
+            haptics::play(Haptic::Error);
+            self.toast("This phone is already paired with a server. Unpair it before you pair again.");
+            cx.notify();
+            return;
+        }
+        if self.account.is_some() {
+            haptics::play(Haptic::Error);
+            self.toast("Sign out before you pair with a self-hosted server.");
+            cx.notify();
             return;
         }
         self.cancel_qr_pick();

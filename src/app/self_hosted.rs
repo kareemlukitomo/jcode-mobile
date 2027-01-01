@@ -20,7 +20,7 @@ impl PairForm {
                 input.secure = true;
                 input
             }),
-            status: "Enter the HTTPS address of your JCode server and a one-time pairing code from /remote pair.".into(),
+            status: "Enter the HTTPS address of your JCode server and a one-time pairing code, or read the QR code that jcode-pair prints.".into(),
             busy: false,
         }
     }
