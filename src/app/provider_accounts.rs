@@ -97,7 +97,9 @@ fn matching_routes<'a>(
     session: &'a SessionState,
     accounts: &'a [AccountUsageRow],
 ) -> impl Iterator<Item = usize> + 'a {
-    let provider = provider_name(session.provider_name.as_deref().unwrap_or_default());
+    // The same resolver the composer line uses: a restored self-hosted session
+    // must not match its account limits on a relay name.
+    let provider = provider_name(super::composer_context::resolved_provider(session).unwrap_or_default());
     let label = session.account_label.as_deref().filter(|s| !s.is_empty());
     let email = session
         .account_masked_email
