@@ -118,11 +118,9 @@ impl MobileApp {
             return;
         }
         self.pairing_qr.request = None;
-        let Some(form) = self.pairing.as_ref() else {
+        let Some((address, code)) = self.pairing_fields() else {
             return;
         };
-        let address = form.address.clone();
-        let code = form.code.clone();
         match reading {
             Reading::Link(link) => {
                 // Show the host and the code in the manual fields, then ask
@@ -191,11 +189,9 @@ impl MobileApp {
         self.screen = Screen::SignIn;
         match jcode_mobile_core::pair_link::parse(url) {
             Ok(link) => {
-                let Some(form) = self.pairing.as_ref() else {
+                let Some((address, code)) = self.pairing_fields() else {
                     return;
                 };
-                let address = form.address.clone();
-                let code = form.code.clone();
                 address.update(cx, |input, cx| input.set_text(link.origin(), cx));
                 code.update(cx, |input, cx| input.set_text(link.code().to_string(), cx));
                 self.confirm_scanned(&link);
@@ -207,6 +203,12 @@ impl MobileApp {
                 cx.notify();
             }
         }
+    }
+
+    /// The two manual fields of the pairing form, when the form is open.
+    fn pairing_fields(&self) -> Option<(Entity<TextInput>, Entity<TextInput>)> {
+        let form = self.pairing.as_ref()?;
+        Some((form.address.clone(), form.code.clone()))
     }
 
     /// Name the host and ask for the tap that sends the pairing request.
