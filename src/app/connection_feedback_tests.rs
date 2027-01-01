@@ -89,6 +89,19 @@ fn compact_diagnoses_keep_the_cause_and_never_blame_the_phone_for_a_read() {
         assert_eq!(issue.title_at(now, 40), format!("{expected} · 17s"));
         assert!(issue.title_at(now, 15).ends_with("17s"));
     }
+    // A self-hosted link names the user's server, never Jcode Cloud.
+    for (kind, expected) in [
+        (Kind::Retrying(2), "Reconnecting to server (2)"),
+        (Kind::Interrupted, "Server stream interrupted"),
+        (Kind::Disconnected, "Server disconnected"),
+        (Kind::History, "Server history unavailable"),
+    ] {
+        let issue = Notice::new(kind, Some(since)).on_server();
+        assert_eq!(issue.title_at(now, 40), format!("{expected} · 17s"));
+        let spoken = issue.spoken();
+        assert!(!spoken.contains("Cloud"), "{spoken}");
+        assert!(!spoken.contains("Jcode"), "{spoken}");
+    }
 }
 
 #[gpui::test]

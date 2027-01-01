@@ -42,6 +42,9 @@ pub(super) enum Machine<'a> {
     Empty,
     Sandbox,
     CloudVm,
+    /// The conversation runs on the user's own server, so no Cloud VM or
+    /// serverless runtime applies to it.
+    SelfHosted,
     Named(&'a str),
 }
 
@@ -67,6 +70,7 @@ impl<'a> Machine<'a> {
             Self::Empty => "No active execution environment",
             Self::Sandbox => "Sandbox",
             Self::CloudVm => "Cloud VM",
+            Self::SelfHosted => "Self-hosted",
             Self::Named(name) => name,
         }
     }
@@ -76,7 +80,7 @@ impl<'a> Machine<'a> {
             Self::Empty => Icon::Kernel { active: false },
             Self::Sandbox => Icon::Kernel { active: true },
             Self::CloudVm | Self::Named("Jcode Cloud") => Icon::Svg("icons/cloud.svg"),
-            Self::Named(_) => Icon::Svg("icons/laptop.svg"),
+            Self::SelfHosted | Self::Named(_) => Icon::Svg("icons/laptop.svg"),
         }
     }
 }
@@ -128,6 +132,11 @@ impl<'a> Location<'a> {
             machine,
             runtime,
         }
+    }
+
+    /// A self-hosted session reports no Cloud VM and no serverless runtime.
+    pub(super) fn self_hosted(path: Option<&str>) -> Self {
+        Self { repo: repo(path), machine: Machine::SelfHosted, runtime: None }
     }
 
     pub(super) fn cloud(workspace: Workspace, path: Option<&str>, sandbox_active: bool) -> Self {
@@ -211,6 +220,16 @@ mod tests {
         row.context.as_mut().unwrap().execution_machine = None;
         assert_eq!(Location::computer(&row).machine.icon(), Icon::Svg("icons/laptop.svg"));
         assert_eq!(Location::cloud(Workspace::Persistent, None, false).machine, Machine::CloudVm);
+    }
+
+    #[test]
+    fn self_hosted_location_claims_no_cloud_vm() {
+        let place = Location::self_hosted(Some("/home/jcode/workspace"));
+        assert_eq!(place.machine, Machine::SelfHosted);
+        assert_eq!(place.machine.label(), "Self-hosted");
+        assert_eq!(place.machine.icon(), Icon::Svg("icons/laptop.svg"));
+        assert_eq!(place.runtime, None);
+        assert_eq!(place.repo.as_deref(), Some("/workspace"));
     }
 
     #[test]

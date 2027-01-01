@@ -485,6 +485,8 @@ impl MobileApp {
         let header = |text: &'static str, first: bool| {
             super::label(text, t.text_muted, 11.).pl(px(2.)).pb(px(2.)).when(!first, |d| d.pt(px(14.)))
         };
+        // A self-hosted server is the user's own machine, not a Cloud VM.
+        let server = self.self_hosted();
         // A home tap is a different action even when the receiver happens
         // to be in its home. Include that action in the held-touch identity.
         let card = |destination: Destination<'_>| {
@@ -503,6 +505,7 @@ impl MobileApp {
             };
             let (machine, icon) = match host {
                 Some(host) => (host, "icons/laptop.svg"),
+                None if server => ("Self-hosted", "icons/laptop.svg"),
                 None => (match workspace {
                     Workspace::Execution => "Cloud · Serverless",
                     Workspace::Persistent => "Cloud VM",

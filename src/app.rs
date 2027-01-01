@@ -3523,6 +3523,7 @@ impl MobileApp {
         if issue.kind == connection_feedback::Kind::Connecting {
             return Some(match &session.phase {
                 ConnectionPhase::Provisioning { message } => message.clone(),
+                _ if self.self_hosted() => "Connecting to your server…".into(),
                 _ => "Connecting to Jcode Cloud…".into(),
             });
         }

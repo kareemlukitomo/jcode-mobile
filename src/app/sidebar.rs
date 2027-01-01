@@ -535,7 +535,7 @@ impl MobileApp {
             .unwrap_or_else(|| "Not signed in".into());
         let initial = email.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
         div()
-            .id("drawer-account").a11y_button("Jcode account and settings")
+            .id("drawer-account").a11y_button(if self.self_hosted() { "Server and settings" } else { "Jcode account and settings" })
             .debug_selector(|| "drawer-account".into())
             .flex_none()
             .mx(px(8.))

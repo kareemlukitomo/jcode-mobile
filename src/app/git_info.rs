@@ -662,7 +662,11 @@ impl MobileApp {
             return;
         };
         let Some(account) = self.account.clone().filter(|_| !self.offline) else {
-            self.git_info.error = Some("Connect to Jcode Cloud to inspect this repository.".into());
+            self.git_info.error = Some(if self.self_hosted() {
+                "Git inspection is not available on a self-hosted server.".into()
+            } else {
+                "Connect to Jcode Cloud to inspect this repository.".into()
+            });
             return;
         };
         self.git_info.loading = true;

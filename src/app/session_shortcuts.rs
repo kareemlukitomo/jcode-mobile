@@ -187,7 +187,8 @@ impl MobileApp {
         let session = source.and_then(|s| s.session_id.clone());
         let target = match (source, self.computer_session(tab)) {
             (None, _) => Target::Unavailable,
-            _ if self.account.is_none() => Target::Unavailable,
+            // A self-hosted tab uses the same shortcuts against its own server.
+            _ if self.account.is_none() && !self.self_hosted() => Target::Unavailable,
             (_, Some(computer)) => {
                 if session.as_ref() != Some(&computer.session_id) {
                     Target::Unavailable

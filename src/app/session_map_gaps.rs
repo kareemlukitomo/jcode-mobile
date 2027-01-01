@@ -88,7 +88,7 @@ impl MobileApp {
         } else {
             shortcut
         };
-        let destination = if computer { "computer" } else { "Cloud" };
+        let destination = if computer { "computer" } else if self.self_hosted() { "server" } else { "Cloud" };
         let title = |id| {
             self.tab_session(id)
                 .and_then(|s| s.session_title.as_deref())

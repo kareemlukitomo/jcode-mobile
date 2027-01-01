@@ -269,6 +269,7 @@ impl<'a> Line<'a> {
             line.machine = match facts.machine {
                 Machine::CloudVm => "VM",
                 Machine::Named("Jcode Cloud") => "Cloud",
+                Machine::SelfHosted => "Server",
                 _ => "",
             };
         }
@@ -307,6 +308,13 @@ impl MobileApp {
             facts.runtime = Some(Runtime::Serverless);
             facts.machine = Machine::Empty;
             facts.provider = provider_label(session.provider_name.as_deref());
+        }
+        // A self-hosted session runs on the user's server. It has no Cloud VM,
+        // no serverless runtime and no Cloud plan to name.
+        if self.self_hosted() && !hosted && computer.is_none() && session.computer_draft.is_none() {
+            facts.machine = Machine::SelfHosted;
+            facts.runtime = None;
+            facts.method = None;
         }
         // Even an explicit [] supersedes both the old executor and publisher
         // name. Only a nonempty activity strip takes the frame's place.
@@ -425,7 +433,7 @@ impl MobileApp {
         let repo_width = (text_width(&facts.repo) + 18.)
             .max(64.)
             .min((repo_room * 0.4).floor());
-        let git = if preview || hosted || pending {
+        let git = if preview || hosted || pending || self.self_hosted() {
             None
         } else {
             self.render_git_summary(repo_room - repo_width - gap, t, cx)

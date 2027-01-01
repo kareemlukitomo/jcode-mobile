@@ -73,6 +73,8 @@ pub(super) enum Kind {
 pub(super) struct Notice {
     pub kind: Kind,
     pub since: Option<SystemTime>,
+    /// A self-hosted link names the user's server, never Jcode Cloud.
+    pub server: bool,
 }
 
 fn display_now() -> SystemTime {
@@ -111,7 +113,25 @@ impl From<ReadOutage> for Notice {
 
 impl Notice {
     pub(super) fn new(kind: Kind, since: Option<SystemTime>) -> Self {
-        Self { kind, since }
+        Self { kind, since, server: false }
+    }
+
+    pub(super) fn on_server(mut self) -> Self {
+        self.server = true;
+        self
+    }
+
+    /// Copy for a self-hosted link. None keeps the shared wording.
+    fn server_words(self) -> Option<(&'static str, &'static str, &'static str)> {
+        use Kind::*;
+        Some(match self.kind {
+            Retrying(_) => ("Reconnecting to server", "Reconnecting", "The server is reconnecting. You can keep typing."),
+            Disconnected => ("Server disconnected", "No server link", "Pull down to reconnect to your server."),
+            Interrupted => ("Server stream interrupted", "Stream lost", "Checking for your reply without resending."),
+            History => ("Server history unavailable", "History error", "Pull down to reload your messages."),
+            Paused => ("Workspace paused", "Paused", "Send a message to resume the workspace."),
+            _ => return None,
+        })
     }
 
     // Name only the failing hop. A timeout or stale session heartbeat
@@ -119,6 +139,9 @@ impl Notice {
     fn words(self) -> (&'static str, &'static str, &'static str) {
         use Kind::*;
         use ReadFailure as Read;
+        if let Some(server) = self.server_words() {
+            return server;
+        }
         match self.kind {
             Connecting => ("Connecting…", "Connecting…", "You can keep typing."),
             Phone => ("Phone offline", "Phone offline", "Check Wi-Fi or mobile data. Your draft stays here."),
@@ -429,7 +452,12 @@ impl MobileApp {
                 LinkHealth::Healthy => return None,
             },
         };
-        Some(Notice::new(kind, since))
+        if self.self_hosted() {
+            // The connection problem names the user's own server.
+            Some(Notice::new(kind, since).on_server())
+        } else {
+            Some(Notice::new(kind, since))
+        }
     }
 
     /// Never infer a network failure from how long a model or a tool runs.

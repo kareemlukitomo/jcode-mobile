@@ -159,6 +159,11 @@ impl<'a> Source<'a> {
 impl Row<'_> {
     fn details<'a>(&'a self, app: &'a MobileApp, now: u64) -> Details<'a> {
         let mut details = self.source.details(self.tab.map(|(_, state)| state));
+        // A self-hosted drawer row names the user's server, never a Cloud VM.
+        if app.self_hosted() {
+            details.machine = Machine::SelfHosted;
+            details.runtime = None;
+        }
         let Source::Computer(s) = self.source else { return details };
         if let Some((tab, state)) = self.tab.filter(|(tab, _)| app.shows_native_context(*tab)) {
             details.runtime = Some(Runtime::Serverless);
