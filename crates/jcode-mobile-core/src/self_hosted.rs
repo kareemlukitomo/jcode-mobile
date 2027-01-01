@@ -1021,12 +1021,13 @@ mod tests {
 
     #[test]
     fn pair_reports_the_server_refusal_text() {
+        // The live gateway answers 401 for an unknown or used code.
         let fixture = spawn_http(vec![
             ("/health", 200, json!({"status": "ok", "gateway": true, "harness_api": true, "working_dir": "/srv/home"})),
-            ("/pair", 401, json!({"error": "pairing code expired"})),
+            ("/pair", 401, json!({"error": "Invalid or expired pairing code"})),
         ]);
-        let error = pair_with(&fixture.origin(), "code-123", true).expect_err("refused");
-        assert!(error.contains("pairing code expired"), "{error}");
+        let error = pair_with(&fixture.origin(), "000000", true).expect_err("refused");
+        assert!(error.contains("Invalid or expired pairing code"), "{error}");
         fixture.join();
     }
 
@@ -1158,10 +1159,14 @@ mod tests {
 
     #[test]
     fn folder_check_keeps_a_revoked_pairing_and_an_old_gateway_distinct() {
-        let revoked = spawn_http(vec![("/dirs", 401, json!({"error": "unauthorized"}))]);
+        // The live gateway answers a missing or revoked token with this body.
+        let revoked = spawn_http(vec![("/dirs", 401, json!({"error": "Missing, unknown or revoked token"}))]);
         let server = server_with(&revoked.origin(), "token", "/srv");
         match check_folder_with(&server, "/srv", true) {
-            FolderCheck::Revoked(message) => assert!(message.contains("pairing"), "{message}"),
+            FolderCheck::Revoked(message) => {
+                assert!(message.contains("pairing"), "{message}");
+                assert!(message.contains("one-time code"), "{message}");
+            }
             other => panic!("expected a revoked pairing, got {other:?}"),
         }
         revoked.join();
