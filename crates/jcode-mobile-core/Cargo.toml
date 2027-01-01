@@ -19,6 +19,12 @@ uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 # Direct HTTP for account deletion (same ureq the SDK already links).
 ureq = { version = "3", features = ["json"] }
+# Direct gateway transport. Reuse the same crates as the mobile app and voice client.
+url = "2"
+futures = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "__rustls-tls"] }
 # Harness API client, Jcode Cloud control plane and pure-Rust SSH (iOS-safe).
 jcode-sdk = { git = "https://github.com/1jehuang/jcode", rev = "747ec3517a7873088fe7b8a12ed363b31da54530", features = ["ssh-native"] }
 # Use exactly the daemon/TUI's provider-specific prompt cache accounting.

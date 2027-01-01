@@ -46,6 +46,7 @@ mod connection_feedback;
 #[cfg(test)]
 mod coverage_inventory;
 mod default_dir;
+mod direct_host;
 mod git_info;
 mod github_settings;
 #[cfg(test)]
@@ -179,6 +180,7 @@ pub struct MobileApp {
     connection: Option<Connection>,
     session: SessionState,
     // Sign-in form: email, then the 6-digit code.
+    direct: Option<direct_host::Panel>,
     email: Entity<TextInput>,
     code: Entity<TextInput>,
     login_token: Option<String>,
@@ -454,6 +456,7 @@ impl MobileApp {
             account_profile_requested: false,
             connection: None,
             session: SessionState::default(),
+            direct: None,
             email,
             code,
             login_token: None,
@@ -2129,6 +2132,9 @@ impl MobileApp {
     }
 
     fn render_sign_in(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.direct.is_some() {
+            return self.render_direct_host(t, cx);
+        }
         if self.pending_account.is_some() {
             return self.render_ai_permission(t, cx);
         }
@@ -2214,6 +2220,16 @@ impl MobileApp {
                     .pb(px(gap))
                     .when_some(self.sign_in_error.clone(), |d, e| {
                         d.child(banner(&e, t.error, t))
+                    })
+                    .when(!code_step && !self.offline && !self.signing_in && self.browser_login.is_none()
+                        && !self.keyboard_up && cfg!(target_os = "android"), |d| {
+                        d.child(outline_button("self-hosted", "Connect to self-hosted JCode", true, t)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                window.blur(cx);
+                                window.dismiss_virtual_keyboard();
+                                this.direct = Some(direct_host::Panel::new(cx));
+                                cx.notify();
+                            })))
                     })
                     .children(apple)
                     // Apple is offered alongside Google on iOS and in the
@@ -5043,6 +5059,7 @@ impl MobileApp {
         .into_iter()
         .find(|input| input.read(cx).is_focused(window))
         .cloned()
+        .or_else(|| self.direct.as_ref().and_then(|panel| panel.focused(window, cx)))
         .or_else(|| self.focused_rename_input(window, cx))
         .or_else(|| self.shortcut_input().filter(|i| i.read(cx).is_focused(window)).cloned())
         .or_else(|| {

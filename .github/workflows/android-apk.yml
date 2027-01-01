@@ -16,10 +16,36 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: android-apk-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
+  gateway-tests:
+    if: github.repository == 'kareemlukitomo/jcode-mobile' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: mobile
+      - name: Fetch the sibling crates used by the mobile workspace
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 1jehuang/jcode
+          ref: 492e707e627cc83dde7ac4e52f6f53c6499b6e96
+          persist-credentials: false
+          path: jcode
+      - name: Test direct gateway without a cluster or credentials
+        working-directory: mobile
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable test --locked -p jcode-mobile-core --lib direct_gateway::tests
+
   build:
     if: github.repository == 'kareemlukitomo/jcode-mobile' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -74,6 +100,14 @@ jobs:
             ~/.cargo/git/db
           key: android-cargo-v1-${{ hashFiles('mobile/Cargo.lock') }}
           restore-keys: android-cargo-v1-
+      - name: Restore Android dependency builds
+        id: native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            mobile/target/release
+            mobile/target/aarch64-linux-android/release
+          key: arm64-r27d-v1-${{ hashFiles('mobile/Cargo.lock') }}
       - name: Build and verify a signed ARM64 test APK
         working-directory: mobile
         run: |
@@ -86,6 +120,14 @@ jobs:
           unzip -tq JcodeMobile-arm64-v8a.apk
           test "$(unzip -Z1 JcodeMobile-arm64-v8a.apk | grep '^lib/.*\.so$')" = 'lib/arm64-v8a/libjcode_mobile.so'
           sha256sum JcodeMobile-arm64-v8a.apk | tee SHA256SUMS
+      - name: Cache compiled dependencies for the next iteration
+        if: always() && steps.native-cache.outcome == 'success' && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            mobile/target/release
+            mobile/target/aarch64-linux-android/release
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-arm64-${{ github.run_attempt }}
@@ -97,7 +139,7 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: build
+    needs: [build, gateway-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -117,4 +159,4 @@ jobs:
           gh release create "$tag" JcodeMobile-arm64-v8a.apk SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Android ARM64 preview #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
-            --notes "Unofficial Android 8+ test build for arm64-v8a. Commit $GITHUB_SHA. Each CI build uses a fresh development signing key. Switching builds may require uninstalling the previous APK, which clears its local data. Verify SHA256SUMS before installing."
+            --notes "Unofficial Android 8+ test build for arm64-v8a. Choose Connect to self-hosted JCode from the sign-in screen. Use a verified HTTPS JCode gateway and a one-time pairing code. Commit $GITHUB_SHA. Each CI build uses a fresh development signing key. Switching builds may require uninstalling the previous APK, which clears its local data. Verify SHA256SUMS before installing."

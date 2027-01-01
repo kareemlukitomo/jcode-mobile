@@ -17,6 +17,7 @@ pub mod diagnostics;
 pub mod display_text;
 mod environments;
 mod execution;
+pub mod direct_gateway;
 pub mod gateway;
 pub mod git_info;
 pub mod github;

@@ -3684,6 +3684,7 @@ dependencies = [
  "chrono",
  "core-foundation 0.10.1",
  "dirs 6.0.0",
+ "futures",
  "jcode-compaction-core",
  "jcode-core 0.1.0",
  "jcode-harness-api",
@@ -3692,12 +3693,16 @@ dependencies = [
  "rand 0.10.3",
  "ring",
  "russh",
+ "rustls",
  "security-framework",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "ureq",
+ "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
