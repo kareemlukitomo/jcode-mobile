@@ -33,11 +33,11 @@ impl Panel {
                 input.secure = true;
                 input
             }),
-            session: cx.new(|cx| TextInput::new("Existing session ID", cx)),
+            session: cx.new(|cx| TextInput::new("Optional session ID", cx)),
             directory: cx.new(|cx| TextInput::new("/workspace/repo", cx)),
             draft,
             ticket: None, commands: None, pump: None, ready: false, busy: false,
-            status: "Run jcode pair on your server. The device token lasts here until you leave this view.".into(),
+            status: "Run jcode pair on the server. Leaving this screen clears the device token.".into(),
             text: String::new(), scroll: ScrollHandle::new(),
         }
     }
@@ -92,11 +92,6 @@ impl MobileApp {
         let code = panel.code.read(cx).text().trim().to_owned();
         let session = panel.session.read(cx).text().trim().to_owned();
         let dir = panel.directory.read(cx).text().trim().to_owned();
-        if !session.is_empty() && !dir.is_empty() && panel.ticket.is_none() {
-            panel.status = "Choose either a session ID or a directory.".into();
-            cx.notify();
-            return;
-        }
         let link = match gateway::open(&server, code, panel.ticket.clone(), session, dir) {
             Ok(link) => link,
             Err(reason) => { panel.status = reason.into(); cx.notify(); return; }
@@ -166,9 +161,10 @@ impl MobileApp {
                 .child(div().w_full().flex().flex_col().gap(px(12.))
                     .child(label("Gateway URL", t.text_muted, 13.)).child(panel.url.clone())
                     .child(panel.code.clone())
-                    .child(label("Resume by ID", t.text_muted, 13.)).child(panel.session.clone())
-                    .child(label("Or start in a server directory", t.text_muted, 13.))
+                    .child(label("Server working directory", t.text_muted, 13.))
                     .child(panel.directory.clone())
+                    .child(label("Session ID · leave blank to start a session", t.text_muted, 13.))
+                    .child(panel.session.clone())
                     .child(banner)
                     .child(outline_button("direct-connect", "Pair and connect", true, t)
                         .on_click(cx.listener(|this, _, window, cx| {

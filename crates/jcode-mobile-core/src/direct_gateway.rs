@@ -76,11 +76,10 @@ fn pair(base: Url, code: String) -> Result<Ticket> {
 }
 
 fn subscribe(session: &str, dir: &str) -> Value {
-    let mut req = json!({"type":"subscribe", "id":1});
+    // The daemon requires a server-side absolute path even when resuming by ID.
+    let mut req = json!({"type":"subscribe", "id":1, "working_dir":dir});
     if !session.is_empty() {
         req["target_session_id"] = json!(session);
-    } else {
-        req["working_dir"] = json!(dir);
     }
     req
 }
@@ -103,8 +102,7 @@ fn history(event: &Value, wanted: &str) -> Result<(String, String)> {
     Ok((id.to_owned(), output))
 }
 
-async fn dial(ticket: Ticket, session: String, dir: String, tx: &mut mpsc::Sender<Event>,
-              outgoing: tokio::sync::mpsc::Receiver<String>) -> Result<()> {
+fn upgrade_request(ticket: &Ticket) -> Result<tokio_tungstenite::tungstenite::http::Request<()>> {
     let mut url = ticket.base.join("ws").map_err(|_| "Invalid WebSocket URL.")?;
     url.set_scheme("wss").map_err(|_| "Secure WebSocket required.")?;
     let mut request = url.as_str().into_client_request().map_err(|_| "Invalid WebSocket URL.")?;
@@ -112,6 +110,12 @@ async fn dial(ticket: Ticket, session: String, dir: String, tx: &mut mpsc::Sende
         &format!("Bearer {}", ticket.token)).map_err(|_| "Invalid token.")?;
     bearer.set_sensitive(true);
     request.headers_mut().insert("Authorization", bearer);
+    Ok(request)
+}
+
+async fn dial(ticket: Ticket, session: String, dir: String, tx: &mut mpsc::Sender<Event>,
+              outgoing: tokio::sync::mpsc::Receiver<String>) -> Result<()> {
+    let request = upgrade_request(&ticket)?;
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions().map_err(|_| "TLS configuration failed.")?
@@ -127,6 +131,7 @@ async fn exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut outgoing: tokio::sync::mpsc::Receiver<String>,
 ) -> Result<()> {
     ws.send(Message::Text(subscribe(&wanted, &dir).to_string())).await.map_err(|_| LOST)?;
+    let mut expected = wanted;
     let mut subscribed = false;
     let mut ready = false;
     let mut active = None;
@@ -154,8 +159,14 @@ async fn exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 let id = event["id"].as_u64();
                 let update = match event["type"].as_str().unwrap_or("") {
                     "error" => return Err("Gateway rejected the request. Check session and server logs."),
-                    "session" if !wanted.is_empty() && event["session_id"] != wanted.as_str() =>
-                        return Err("Gateway changed session. Sending disabled."),
+                    "session" => {
+                        let id = event["session_id"].as_str().ok_or("Missing session ID.")?;
+                        if !expected.is_empty() && expected != id {
+                            return Err("Gateway changed session. Sending disabled.");
+                        }
+                        expected = id.to_string();
+                        continue;
+                    }
                     "done" if !subscribed && id == Some(1) => {
                         subscribed = true;
                         ws.send(Message::Text(json!({"type":"get_history","id":2}).to_string()))
@@ -163,7 +174,8 @@ async fn exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         continue;
                     }
                     "history" if subscribed && !ready && id == Some(2) => {
-                        let (sid, messages) = history(&event, &wanted)?;
+                        let (sid, messages) = history(&event, &expected)?;
+                        expected.clone_from(&sid);
                         ready = true;
                         Event::History(sid, messages)
                     }
@@ -184,8 +196,8 @@ async fn exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 /// Only an explicit UI action starts the worker. Dropping Link closes the command channel.
 pub fn open(url: &str, code: String, previous: Option<Ticket>, session: String, dir: String) -> Result<Link> {
     let base = base_url(url)?;
-    if session.is_empty() && !dir.starts_with('/') {
-        return Err("Enter a session ID or an absolute server working directory.");
+    if !dir.starts_with('/') || dir.chars().any(char::is_control) {
+        return Err("Enter an absolute server directory, including when resuming.");
     }
     if previous.as_ref().is_some_and(|ticket| ticket.base != base) {
         return Err("Disconnect before changing the server.");
@@ -225,13 +237,88 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_keeps_the_device_token_out_of_the_url() {
+        let ticket = Ticket {
+            base: base_url("https://cluster.example/team/red").unwrap(),
+            token: "fixture-token".into(),
+        };
+        let req = upgrade_request(&ticket).unwrap();
+        assert_eq!(req.uri().to_string(), "wss://cluster.example/team/red/ws");
+        assert_eq!(req.headers()["authorization"], "Bearer fixture-token");
+        assert!(req.headers()["authorization"].is_sensitive());
+        assert!(open("https://elsewhere.example", String::new(), Some(ticket),
+            String::new(), "/work".into()).is_err());
+    }
+
+    #[test]
+    fn loopback_pairing_checks_health_and_exchanges_a_code() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = Url::parse(&format!("http://{}/demo/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            for (path, body) in [
+                ("GET /demo/health ", json!({"gateway":true,"status":"ok"})),
+                ("POST /demo/pair ", json!({"token":"fake-device-token"})),
+            ] {
+                let (mut conn, _) = listener.accept().unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut conn);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                assert!(request.starts_with(path));
+                let mut len: usize = 0;
+                loop {
+                    let mut header = String::new();
+                    assert!(reader.read_line(&mut header).unwrap() > 0);
+                    if header == "\r\n" { break; }
+                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                if path.starts_with("POST") {
+                    assert!((1..4096).contains(&len));
+                    let mut bytes = vec![0; len];
+                    reader.read_exact(&mut bytes).unwrap();
+                    let payload: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(payload["code"], "009900");
+                    assert!(payload["device_id"].is_string());
+                    assert_eq!(payload["device_name"], "JCode Android");
+                }
+                let body = body.to_string();
+                write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        // Only the private test fixture uses cleartext loopback. Public open() requires HTTPS.
+        let ticket = pair(base, "009900".into()).unwrap();
+        server.join().unwrap();
+        assert_eq!(ticket.token, "fake-device-token");
+    }
+
+    #[test]
     fn no_silent_switch_or_takeover() {
         let req = subscribe("existing", "/work");
         assert_eq!(req["target_session_id"], "existing");
-        assert!(req.get("working_dir").is_none() && req.get("allow_session_takeover").is_none());
+        assert_eq!(req["working_dir"], "/work");
+        assert!(req.get("allow_session_takeover").is_none());
+        assert!(open("https://host", "123456".into(), None, "existing".into(), String::new()).is_err());
         assert_eq!(subscribe("", "/work")["working_dir"], "/work");
         let h = json!({"session_id":"wrong","messages":[]});
         assert!(history(&h, "existing").is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_a_mismatched_session_before_sending() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (client, server) = tokio::io::duplex(8192);
+        let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let (mut tx, _rx) = mpsc::channel(2);
+        let (_send, commands) = tokio::sync::mpsc::channel(1);
+        peer.send(Message::Text(json!({"type":"session","session_id":"other"}).to_string())).await.unwrap();
+        let result = timeout(Duration::from_secs(3),
+            exchange(client, "known".into(), "/work".into(), &mut tx, commands)).await.unwrap();
+        assert_eq!(result, Err("Gateway changed session. Sending disabled."));
     }
 
     #[tokio::test]
@@ -243,12 +330,12 @@ mod tests {
         let (mut tx, mut rx) = mpsc::channel(8);
         let (send, commands) = tokio::sync::mpsc::channel(1);
         let handle = tokio::spawn(async move {
-            exchange(client, "known".into(), String::new(), &mut tx, commands).await
+            exchange(client, "known".into(), "/work".into(), &mut tx, commands).await
         });
         timeout(Duration::from_secs(5), async {
             let first = peer.next().await.unwrap().unwrap();
             let req: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
-            assert_eq!(req, subscribe("known", ""));
+            assert_eq!(req, json!({"type":"subscribe","id":1,"target_session_id":"known","working_dir":"/work"}));
             peer.send(Message::Text(json!({"type":"done","id":1}).to_string())).await.unwrap();
             let next = peer.next().await.unwrap().unwrap();
             assert!(next.to_text().unwrap().contains("get_history"));

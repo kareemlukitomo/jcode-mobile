@@ -114,9 +114,14 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           export ANDROID_APK_OUTPUT="$PWD/dist/JcodeMobile-arm64-v8a.apk"
+          export JCODE_ANDROID_BUILD="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.${GITHUB_SHA:0:8}"
           bash scripts/android-build.sh
           cd dist
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs JcodeMobile-arm64-v8a.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging JcodeMobile-arm64-v8a.apk > "$RUNNER_TEMP/badging"
+          grep -F "package: name='org.jcode.mobile'" "$RUNNER_TEMP/badging"
+          grep -F "versionName='0.1.0-preview.$JCODE_ANDROID_BUILD'" "$RUNNER_TEMP/badging"
+          grep -F "launchable-activity: name='org.jcode.mobile.JcodeActivity'" "$RUNNER_TEMP/badging"
           unzip -tq JcodeMobile-arm64-v8a.apk
           test "$(unzip -Z1 JcodeMobile-arm64-v8a.apk | grep '^lib/.*\.so$')" = 'lib/arm64-v8a/libjcode_mobile.so'
           sha256sum JcodeMobile-arm64-v8a.apk | tee SHA256SUMS
@@ -130,7 +135,8 @@ jobs:
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-arm64-${{ github.run_attempt }}
+          name: android-arm64
+          overwrite: true
           path: |
             mobile/dist/JcodeMobile-arm64-v8a.apk
             mobile/dist/SHA256SUMS
@@ -147,16 +153,22 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: android-arm64-*
-          merge-multiple: true
+          name: android-arm64
       - name: Publish APK and checksum to the fork
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum --check SHA256SUMS
+          # A stale SHA can have different workflows from main. The default
+          # Actions token cannot tag it. Never attach an older binary to HEAD.
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo 'Superseded by another commit. APK remains in the workflow artifacts.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           tag="android-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA:0:8}"
           gh release create "$tag" JcodeMobile-arm64-v8a.apk SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Android ARM64 preview #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
-            --notes "Unofficial Android 8+ test build for arm64-v8a. Choose Connect to self-hosted JCode from the sign-in screen. Use a verified HTTPS JCode gateway and a one-time pairing code. Commit $GITHUB_SHA. Each CI build uses a fresh development signing key. Switching builds may require uninstalling the previous APK, which clears its local data. Verify SHA256SUMS before installing."
+            --notes "Unofficial Android 8+ test build for arm64-v8a. Choose Connect to self-hosted JCode from the sign-in screen. Use a verified HTTPS JCode gateway, a one-time pairing code and an absolute workspace path on the server. Add a session ID to resume. Commit $GITHUB_SHA. Each CI build uses a fresh development signing key. Switching builds may require uninstalling the previous APK, which clears its local data. Verify SHA256SUMS before installing."

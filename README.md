@@ -1,5 +1,11 @@
 # Jcode Mobile
 
+**Android fork** · [Download an ARM64 preview](https://github.com/kareemlukitomo/jcode-mobile/releases) · [Build status](https://github.com/kareemlukitomo/jcode-mobile/actions/workflows/android-apk.yml) · [Self-hosted setup](docs/SELF_HOSTED_ANDROID.md)
+
+For a private JCode gateway, choose **Connect to self-hosted JCode** on the Android sign-in screen. Enter the HTTPS base URL, a fresh pairing code, and the absolute working directory **on the server**. Add a session ID to resume. The first preview builds use per-run signing keys. An update may require removing the previous installation and its local data.
+
+The upstream project and its iPhone instructions follow below.
+
 A native mobile client for Jcode, built in Rust with GPUI. Follow coding sessions, send messages, and work with your agents from your phone. Android support is being implemented using the same GPUI application, not a separate widget UI.
 
 The GPUI app also runs in a phone-sized desktop window for development. Both mobile clients connect to a Jcode backend rather than running the coding agent locally on the phone.
