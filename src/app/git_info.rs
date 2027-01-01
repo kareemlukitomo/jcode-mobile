@@ -627,7 +627,7 @@ impl MobileApp {
         )
     }
 
-    fn open_git(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_git(&mut self, cx: &mut Context<Self>) {
         self.git_info.open = true;
         haptics::play(Haptic::Light);
         if self.is_local_chat() {
