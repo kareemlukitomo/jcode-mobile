@@ -36,6 +36,31 @@ fn provider_label(name: Option<&str>) -> String {
     }
 }
 
+/// A self-hosted server reports its own provider, which can be a name this
+/// app does not know. Show a short plain word so the user can see what runs
+/// the model, and nothing when it looks like a path, address or credential.
+fn server_provider_label(name: Option<&str>) -> String {
+    let known = provider_label(name);
+    if !known.is_empty() {
+        return known;
+    }
+    let raw = name.unwrap_or_default().trim();
+    // Drop any route or account qualifier before the first separator.
+    let word = raw.split([':', '@', '/', ',']).next().unwrap_or("").trim();
+    let plain = !word.is_empty()
+        && word.len() <= 24
+        && !word.contains("://")
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'));
+    if !plain {
+        return String::new();
+    }
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 fn cloud_method(session: &SessionState) -> Option<&'static str> {
     if session.phase != ConnectionPhase::Connected || clean(session.session_id.as_deref()).is_none() {
         return None;
@@ -315,6 +340,12 @@ impl MobileApp {
             facts.machine = Machine::SelfHosted;
             facts.runtime = None;
             facts.method = None;
+            let provider = session
+                .serving_route
+                .as_ref()
+                .and_then(|r| r.provider.as_deref())
+                .or(session.provider_name.as_deref());
+            facts.provider = server_provider_label(provider);
         }
         // Even an explicit [] supersedes both the old executor and publisher
         // name. Only a nonempty activity strip takes the frame's place.

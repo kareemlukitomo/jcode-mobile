@@ -80,7 +80,9 @@ impl<'a> Machine<'a> {
             Self::Empty => Icon::Kernel { active: false },
             Self::Sandbox => Icon::Kernel { active: true },
             Self::CloudVm | Self::Named("Jcode Cloud") => Icon::Svg("icons/cloud.svg"),
-            Self::SelfHosted | Self::Named(_) => Icon::Svg("icons/laptop.svg"),
+            // A server is not the laptop the user carries.
+            Self::SelfHosted => Icon::Svg("icons/server.svg"),
+            Self::Named(_) => Icon::Svg("icons/laptop.svg"),
         }
     }
 }

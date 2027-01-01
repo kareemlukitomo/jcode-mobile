@@ -514,7 +514,7 @@ impl MobileApp {
             };
             let (machine, icon) = match host {
                 Some(host) => (host, "icons/laptop.svg"),
-                None if server => ("Self-hosted", "icons/laptop.svg"),
+                None if server => ("Self-hosted", "icons/server.svg"),
                 None => (match workspace {
                     Workspace::Execution => "Cloud · Serverless",
                     Workspace::Persistent => "Cloud VM",

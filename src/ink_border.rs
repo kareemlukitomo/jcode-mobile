@@ -859,6 +859,7 @@ mod tests {
             ("icons/git-branch.svg", 13, 13),
             ("icons/cloud.svg", 13, 13),
             ("icons/laptop.svg", 14, 11),
+            ("icons/server.svg", 14, 11),
             ("icons/refresh.svg", 17, 17),
             ("icons/microphone.svg", 20, 26),
         ] {
