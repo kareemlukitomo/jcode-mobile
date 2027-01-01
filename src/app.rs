@@ -4321,8 +4321,9 @@ impl MobileApp {
             .children(problem.filter(|_| badge.is_none()).map(|p| p.render_pill(self, self.content_width() - 24., preview, t, cx).1))
             .when(show_repository, |d| d.child(repository))
             // The command list sits directly above the editor while the
-            // draft is a bare slash word.
-            .when(!preview, |d| d.child(self.render_slash_picker(t, cx)))
+            // draft is a bare slash word and the keyboard is up. Back hides
+            // the keyboard, which also hides the list.
+            .when(!preview && focused, |d| d.child(self.render_slash_picker(t, cx)))
             .child(
                 div()
                     .flex()
@@ -4542,13 +4543,21 @@ impl MobileApp {
                     .pt(px(8.))
                     .pb(px(12.))
                     .child(
+                        // Handle and title own the drag. A chip below them is a
+                        // tap target, never the start of a sheet drag.
                         div()
+                            .relative()
                             .w_full()
-                            .flex()
-                            .justify_center()
-                            .child(div().w(px(36.)).h(px(5.)).rounded_full().bg(t.text_muted)),
+                            .child(self.feel_sheet_grab_recorder())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .justify_center()
+                                    .child(div().w(px(36.)).h(px(5.)).rounded_full().bg(t.text_muted)),
+                            )
+                            .child(label("Model", t.text_strong, 16.).px(px(16.)).pt(px(8.))),
                     )
-                    .child(label("Model", t.text_strong, 16.).px(px(16.)).pt(px(8.)))
                     .child(self.render_effort_row(t, cx))
                     .child(
                         div()

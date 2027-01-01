@@ -6,7 +6,7 @@ use super::*;
 use jcode_mobile_core::jcode_sdk::RuntimeCommand;
 
 /// Name and one-line summary of every command the app knows.
-pub(in crate::app) const COMMANDS: [(&str, &str); 9] = [
+pub(in crate::app) const COMMANDS: [(&str, &str); 8] = [
     ("compact", "Compact the conversation"),
     ("clear", "Clear this conversation"),
     ("model", "Choose a model"),
@@ -14,7 +14,6 @@ pub(in crate::app) const COMMANDS: [(&str, &str); 9] = [
     ("context", "Show context use"),
     ("skills", "List the server skills"),
     ("memory", "Show server memory"),
-    ("info", "Show session info"),
     ("help", "List these commands"),
 ];
 
@@ -80,13 +79,14 @@ impl MobileApp {
                 SlashOutcome::Ran
             }
             "usage" => {
+                // The report shows in the transcript once the server answers.
+                self.session.usage_notice_wanted = true;
                 self.send(|id| Request::AccountUsage { id });
                 SlashOutcome::Ran
             }
             "context" => self.runtime_command(RuntimeCommand::Context),
             "skills" => self.runtime_command(RuntimeCommand::Skills),
             "memory" => self.runtime_command(RuntimeCommand::Memory),
-            "info" => self.runtime_command(RuntimeCommand::Info),
             "help" => SlashOutcome::Fill("/".into()),
             _ => SlashOutcome::NotACommand,
         }

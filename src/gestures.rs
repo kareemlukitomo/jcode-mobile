@@ -99,6 +99,8 @@ pub struct Gestures {
     /// Screen bounds (window coordinates).
     pub screen: Bounds<Pixels>,
     pub sheet: Option<Bounds<Pixels>>,
+    /// The sheet's handle and title. A drag may start there, never on a chip.
+    pub sheet_grab: Option<Bounds<Pixels>>,
     pub transcript: Option<Bounds<Pixels>>,
     pub hits: Vec<(Target, Bounds<Pixels>)>,
     drag: Drag,
@@ -145,6 +147,7 @@ impl Default for Gestures {
             scene: Scene::default(),
             screen: Bounds::default(),
             sheet: None,
+            sheet_grab: None,
             transcript: None,
             hits: Vec::new(),
             drag: Drag::Idle,
@@ -263,9 +266,13 @@ impl Gestures {
             return Some(Kind::Edge);
         }
         if s.sheet_open {
-            let grab = self.sheet.is_some_and(|b| {
-                b.contains(&p) && f(p.y - b.origin.y) < SHEET_GRAB
-            });
+            let grab = match self.sheet_grab {
+                Some(zone) => zone.contains(&p),
+                // Before the header is measured, stay in the drawn handle area.
+                None => self.sheet.is_some_and(|b| {
+                    b.contains(&p) && f(p.y - b.origin.y) < SHEET_GRAB
+                }),
+            };
             return grab.then_some(Kind::Sheet);
         }
         if !s.pushed && s.at_top && self.refreshing.is_none() && self.transcript.is_some_and(|b| b.contains(&p)) {
@@ -961,6 +968,29 @@ mod tests {
         g.cancel();
         assert_eq!(g.sheet_y, 300.);
         assert_cancel_unwinds(&mut g, scene);
+    }
+
+    /// A sheet chip sits just below the handle. A tap there must reach the
+    /// chip and never start a sheet drag.
+    #[test]
+    fn a_tap_on_a_sheet_chip_is_not_a_sheet_drag() {
+        let mut g = g();
+        let scene = Scene { sheet_open: true, ..Default::default() };
+        g.sheet = Some(Bounds::new(point(px(0.), px(300.)), size(px(390.), px(500.))));
+        // The measured handle and title occupy the top 40pt of the sheet.
+        g.sheet_grab = Some(Bounds::new(point(px(0.), px(300.)), size(px(390.), px(40.))));
+        g.tick(scene);
+        let chip = point(px(200.), px(352.));
+        assert!(!g.wants_touch_drag(chip), "a chip tap must reach the chip");
+        g.down(chip, true);
+        g.moved(point(px(200.), px(356.)));
+        assert!(!g.dragging(), "a small move on a chip is not a sheet drag");
+        assert_eq!(g.up(), (None, false));
+        let handle = point(px(200.), px(320.));
+        assert!(g.wants_touch_drag(handle));
+        g.down(handle, true);
+        g.moved(point(px(200.), px(620.)));
+        assert!(g.dragging());
     }
 
     #[test]

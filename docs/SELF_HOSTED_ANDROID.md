@@ -58,6 +58,10 @@ The tests use local fixtures. A passing CI run does not verify your ingress, phy
 
 The app keeps its own heartbeat on the `/api` socket. It sends a ping every 20 seconds and expects a frame within 10 seconds of that ping. If the last received frame is older than 10 seconds, the app pings before it writes the next request. The app also pings when it returns to the foreground. A ping without an answer ends the socket, and the SDK opens a new one.
 
+A sheet drag starts only on the sheet handle and title. The model chips below them are tap targets.
+
+The Android back key closes the most local surface first: the keyboard and command list, the sheet, a menu, the folder sheet, the drawer, then the settings screen.
+
 A self-hosted link retries without a limit while the app is in the foreground. The waits are 1, 2, 4 and 8 seconds, then 10 seconds for every later attempt. A lost node can stay down for minutes, so the link waits for it. A foreground wake, a returning network path or a tap on the banner starts the next attempt at once. Only a rejected pairing stops the link. The banner stays one line and shows no error box while the link retries.
 
 A prompt stays visible until the server shows it. The pending row has three states:
@@ -72,7 +76,7 @@ When the server reloads the session during a turn, it sends `session_recovery`. 
 
 Type `/` in the composer to see the command list. A tap runs the command and clears the composer.
 
-1. `compact`, `clear`, `usage` and `info` run on the server for the current session.
+1. `compact`, `clear` and `usage` run on the server for the current session. The `usage` reply appears as a notice in the transcript.
 2. `model` and `effort` open the model sheet. Its effort chips run the selected value on the server, and the sheet lists usable routes first.
 3. `context`, `skills` and `memory` ask the server and show its answer as a notice in the transcript.
 4. `help` leaves `/` in the composer so the list stays open.

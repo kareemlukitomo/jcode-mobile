@@ -59,6 +59,8 @@ mod android_navigation_tests;
 struct Recorded {
     screen: Option<Bounds<Pixels>>,
     sheet: Option<Bounds<Pixels>>,
+    /// The sheet's handle and title: the only part that drags it.
+    sheet_grab: Option<Bounds<Pixels>>,
     transcript: Option<Bounds<Pixels>>,
     /// Stationary panel height and its active chat's displacement.
     review_panel: (f32, Point<Pixels>),
@@ -171,7 +173,9 @@ impl MobileApp {
         } else if self.dir_picker {
             self.dir_picker = false;
         } else if self.model_picker {
-            self.feel_close_sheet();
+            // Close the sheet at once. Back must never reach the activity while
+            // a sheet is open. The engine slides the panel out on its own.
+            self.model_picker = false;
         } else if self.drawer_open {
             self.close_drawer(cx);
         } else if self.screen == Screen::Settings {
@@ -487,6 +491,7 @@ impl MobileApp {
             g.screen = s;
         }
         g.sheet = r.sheet;
+        g.sheet_grab = r.sheet_grab;
         g.transcript = r.transcript;
         let clip = r.transcript;
         g.hits = r
@@ -566,6 +571,11 @@ impl MobileApp {
     /// Recorder for the model sheet panel.
     pub(super) fn feel_sheet_recorder(&self) -> impl IntoElement {
         recorder(self.feel.rec.clone(), |r, b| r.sheet = Some(b))
+    }
+
+    /// Recorder for the sheet handle and title, the drag zone.
+    pub(super) fn feel_sheet_grab_recorder(&self) -> impl IntoElement {
+        recorder(self.feel.rec.clone(), |r, b| r.sheet_grab = Some(b))
     }
 
     /// Sheet panel offsets: (top, left, extra bottom padding for rubber band).

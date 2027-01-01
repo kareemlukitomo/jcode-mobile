@@ -393,8 +393,10 @@ impl MobileApp {
         let method = facts.method.filter(|_| show_route && !saved && !combined);
         let show_provider = (show_route || hosted && !self.keyboard_up)
             && !saved && !facts.provider.is_empty() && room >= 25.;
-        let effort = session.serving_route.as_ref().and_then(|r| r.reasoning_effort.as_deref())
-            .or_else(|| clean(session.reasoning_effort.as_deref()))
+        // The effort the user picked wins over the route snapshot from before
+        // that pick. A stale route value made the line keep the old effort.
+        let effort = clean(session.reasoning_effort.as_deref())
+            .or_else(|| session.serving_route.as_ref().and_then(|r| r.reasoning_effort.as_deref()))
             .filter(|_| show_route && cloud && session.model_name.is_some());
         let show_effort = effort.is_some() && !combined && (cost.is_none() || room >= 23.);
         let fields = usize::from(show_machine)

@@ -997,6 +997,8 @@ pub struct SessionState {
     pub account_usage_received: Option<std::time::Instant>,
     /// Set when the shell should request `usage` from the daemon. Take it.
     pub account_usage_wanted: bool,
+    /// Set by a typed `/usage`. The next usage reply also becomes a notice.
+    pub usage_notice_wanted: bool,
     pub notices: Vec<Notice>,
     pub pending_interrupts: Vec<String>,
     /// Optimistic entry ID to transport receipt. Repeated prompts are distinct.
@@ -1086,6 +1088,7 @@ impl Default for SessionState {
             account_usage: vec![],
             account_usage_received: None,
             account_usage_wanted: false,
+            usage_notice_wanted: false,
             notices: vec![],
             pending_interrupts: vec![],
             interrupt_receipts: HashMap::new(),
@@ -2081,11 +2084,16 @@ impl SessionState {
                     self.local_turn.sandbox = active.then_some((session_id, self.connection_epoch));
                 }
             }
-            RuntimeCommandResult { command: jcode_sdk::RuntimeCommand::Usage, data, session_id, .. }
+            RuntimeCommandResult { command: jcode_sdk::RuntimeCommand::Usage, data, message, session_id, .. }
                 if self.session_id.as_deref() == Some(session_id.as_str()) =>
             {
                 self.account_usage = crate::account_usage::parse(&data);
                 self.account_usage_received = Some(std::time::Instant::now());
+                // A typed `/usage` asks for the report in the transcript. The
+                // background poll only feeds the account sheet.
+                if std::mem::take(&mut self.usage_notice_wanted) && !message.trim().is_empty() {
+                    self.notice(NoticeKind::Info, message);
+                }
             }
             // A slash command the gateway ran for this session answers with a
             // rendered message. Info and usage have their own display.
@@ -4908,6 +4916,36 @@ mod tests {
             data: serde_json::json!({}),
         });
         assert!(!s.notices.iter().any(|n| n.message == "usage chat"));
+    }
+
+    #[test]
+    fn slash_command_usage_report_becomes_a_notice_only_when_asked() {
+        let mut s = SessionState::default();
+        s.session_id = Some(sid());
+        // The background poll feeds the account sheet and stays out of chat.
+        ev(&mut s, E::RuntimeCommandResult {
+            session_id: sid(),
+            command: jcode_sdk::RuntimeCommand::Usage,
+            message: "Account router".into(),
+            data: serde_json::json!({"anthropic": []}),
+        });
+        assert!(s.notices.is_empty());
+        s.usage_notice_wanted = true;
+        ev(&mut s, E::RuntimeCommandResult {
+            session_id: sid(),
+            command: jcode_sdk::RuntimeCommand::Usage,
+            message: "Account router\nanthropic a** 5h 80% left".into(),
+            data: serde_json::json!({"anthropic": [{"five_hour_ratio": 0.2}]}),
+        });
+        assert!(s.notices.iter().any(|n| n.message.contains("80% left")));
+        assert!(!s.usage_notice_wanted);
+        ev(&mut s, E::RuntimeCommandResult {
+            session_id: sid(),
+            command: jcode_sdk::RuntimeCommand::Usage,
+            message: "Account router\nsecond poll".into(),
+            data: serde_json::json!({}),
+        });
+        assert!(!s.notices.iter().any(|n| n.message.contains("second poll")));
     }
 
     #[test]
