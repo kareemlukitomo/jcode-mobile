@@ -1011,7 +1011,7 @@ fn decode_segments(data: &[u8], version: usize) -> Option<String> {
         match mode {
             0 => break,
             1 => {
-                let count = take(&mut position, numeric_count_bits(version)?) as usize;
+                let count = take(&mut position, numeric_count_bits(version)?)? as usize;
                 let mut left = count;
                 while left >= 3 {
                     out.push_str(&format!("{:03}", take(&mut position, 10)?));
@@ -1025,7 +1025,7 @@ fn decode_segments(data: &[u8], version: usize) -> Option<String> {
             }
             2 => {
                 const ALPHANUMERIC: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
-                let count = take(&mut position, alphanumeric_count_bits(version)?) as usize;
+                let count = take(&mut position, alphanumeric_count_bits(version)?)? as usize;
                 let mut left = count;
                 while left >= 2 {
                     let pair = take(&mut position, 11)? as usize;
@@ -1042,7 +1042,7 @@ fn decode_segments(data: &[u8], version: usize) -> Option<String> {
                 }
             }
             4 => {
-                let count = take(&mut position, byte_count_bits(version)?) as usize;
+                let count = take(&mut position, byte_count_bits(version)?)? as usize;
                 let mut bytes = Vec::with_capacity(count);
                 for _ in 0..count {
                     bytes.push(take(&mut position, 8)? as u8);
