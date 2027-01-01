@@ -896,6 +896,8 @@ pub struct Notice {
     pub id: u64,
     pub kind: NoticeKind,
     pub message: String,
+    /// A report the user asked for shows its whole body at once.
+    pub expanded: bool,
 }
 
 /// Latest observed prompt, not total billed tokens or a transcript estimate.
@@ -1426,7 +1428,13 @@ impl SessionState {
 
     fn notice(&mut self, kind: NoticeKind, message: impl Into<String>) {
         let id = self.fresh_id();
-        self.notices.push(Notice { id, kind, message: message.into() });
+        self.notices.push(Notice { id, kind, message: message.into(), expanded: false });
+    }
+
+    /// A notice that opens with its whole body, for a report the user asked for.
+    fn report(&mut self, kind: NoticeKind, message: impl Into<String>) {
+        let id = self.fresh_id();
+        self.notices.push(Notice { id, kind, message: message.into(), expanded: true });
     }
 
     pub fn apply_intent(&mut self, intent: LocalIntent) {
@@ -2092,8 +2100,28 @@ impl SessionState {
                 // A typed `/usage` asks for the report in the transcript. The
                 // background poll only feeds the account sheet.
                 if std::mem::take(&mut self.usage_notice_wanted) && !message.trim().is_empty() {
-                    self.notice(NoticeKind::Info, message);
+                    let report = crate::account_usage::usage_report(&self.account_usage);
+                    let text = if report.is_empty() {
+                        message
+                    } else {
+                        format!("Usage\n{report}")
+                    };
+                    self.report(NoticeKind::Info, text);
                 }
+            }
+            // `/context` measures the next request on the server and answers
+            // with the full snapshot. Show the counts, never the raw dump.
+            RuntimeCommandResult {
+                command: jcode_sdk::RuntimeCommand::Context,
+                session_id,
+                data,
+                message,
+                ..
+            } if self.session_id.as_deref() == Some(session_id.as_str()) => {
+                let summary = crate::account_usage::context_summary(&data)
+                    .or_else(|| crate::account_usage::context_summary_from_window(self.context_window))
+                    .unwrap_or(message);
+                self.notice(NoticeKind::Info, summary);
             }
             // A slash command the gateway ran for this session answers with a
             // rendered message. Info and usage have their own display.

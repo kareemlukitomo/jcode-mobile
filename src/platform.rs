@@ -13,6 +13,13 @@ use std::{
     sync::Arc,
 };
 
+/// Android leaves the app when nothing in it claimed back. Other platforms
+/// own their own window close, so this is a no-op there.
+pub(crate) fn leave_app() {
+    #[cfg(target_os = "android")]
+    crate::android_services::finish_activity();
+}
+
 pub(super) fn application(platform: Rc<dyn Platform>) -> (Application, PanInput) {
     let input = PanInput::default();
     let app = Application::with_platform(Rc::new(MobilePlatform(platform, input.clone())));

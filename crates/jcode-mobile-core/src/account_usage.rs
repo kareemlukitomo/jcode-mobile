@@ -284,6 +284,104 @@ pub fn parse(data: &Value) -> Vec<AccountUsageRow> {
     rows
 }
 
+/// Tokens as `12k` or `1.2M`, the same reading the usage line uses.
+fn compact_tokens(n: u64) -> String {
+    let (unit, suffix) = match n {
+        0..1000 => return n.to_string(),
+        1000..1_000_000 => (1_000., "k"),
+        _ => (1_000_000., "M"),
+    };
+    let value = format!("{:.1}", n as f64 / unit);
+    format!("{}{suffix}", value.trim_end_matches(".0"))
+}
+
+fn provider_title(provider: &str) -> String {
+    match provider {
+        "anthropic" => "Anthropic".into(),
+        "openai" => "OpenAI".into(),
+        other => other.into(),
+    }
+}
+
+/// One line per account for the `/usage` report: `Anthropic a** · 5h 80% left`.
+/// Empty when the report carried no readable account.
+pub fn usage_report(rows: &[AccountUsageRow]) -> String {
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let mut parts = vec![format!("{} {}", provider_title(row.provider), row.name)];
+            if let Some(error) = row.error.as_deref().filter(|e| !e.trim().is_empty()) {
+                parts.push(error.trim().to_string());
+            }
+            parts.extend(
+                row.windows
+                    .iter()
+                    .filter(|w| !w.label.trim().is_empty())
+                    .map(|w| format!("{} {}% left", w.label.trim(), w.left_pct)),
+            );
+            if row.exhausted {
+                parts.push("exhausted".into());
+            }
+            parts.join(" · ")
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// The short answer to `/context`. The runtime sends the whole next request,
+/// which is never useful in a chat line.
+pub fn context_summary(data: &Value) -> Option<String> {
+    let count = |key: &str| {
+        data.get(key)
+            .or_else(|| match key {
+                "effective_tools" => data.get("current_tools"),
+                _ => None,
+            })
+            .and_then(Value::as_array)
+            .map(Vec::len)
+    };
+    let budget = data.get("context_window").and_then(|v| {
+        v.as_u64().or_else(|| v.as_f64().filter(|n| *n > 0.).map(|n| n as u64))
+    });
+    let tools = count("effective_tools");
+    let messages = count("messages");
+    context_line(None, budget, tools, messages)
+}
+
+/// The same line from what the session already observed, when `/context`
+/// answered without a readable window.
+pub fn context_summary_from_window(window: crate::session::ContextWindow) -> Option<String> {
+    context_line(window.used, window.budget.map(|b| b as u64), None, None)
+}
+
+fn context_line(
+    used: Option<u64>,
+    budget: Option<u64>,
+    tools: Option<usize>,
+    messages: Option<usize>,
+) -> Option<String> {
+    let context = match (used, budget) {
+        (Some(used), Some(budget)) if budget > 0 => {
+            let pct = (u128::from(used) * 100 / u128::from(budget)).to_string();
+            format!("Context {} of {} tokens ({pct}%)", compact_tokens(used), compact_tokens(budget))
+        }
+        (None, Some(budget)) => format!("Context window {}", compact_tokens(budget)),
+        (Some(used), None) => format!("Context {} tokens", compact_tokens(used)),
+        (None, None) => String::new(),
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if !context.is_empty() {
+        parts.push(context);
+    }
+    if let Some(tools) = tools {
+        parts.push(format!("{tools} {}", if tools == 1 { "tool" } else { "tools" }));
+    }
+    if let Some(messages) = messages {
+        parts.push(format!("{messages} {}", if messages == 1 { "message" } else { "messages" }));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 #[cfg(test)]
 #[path = "account_usage_source_tests.rs"]
 mod source_tests;
@@ -394,5 +492,46 @@ mod tests {
         assert_eq!(rows[0].banked_resets, Some(1));
         assert_eq!(rows[0].status(), AccountStatus::Available);
         assert!(parse(&json!({"unexpected": true})).is_empty());
+    }
+
+    #[test]
+    fn usage_report_reads_as_one_line_per_account() {
+        let rows = parse(&json!({
+            "anthropic": [{"label": "otter", "email": "j***5@gmail.com",
+                "primary_label": "5h", "five_hour_ratio": 0.2, "secondary_label": "7d",
+                "seven_day_ratio": 0.76}],
+            "openai": [{"label": "solo", "email": null, "exhausted": true,
+                "five_hour_ratio": 1.0}],
+        }));
+        assert_eq!(
+            usage_report(&rows),
+            "Anthropic j***5@gmail.com · 5h 80% left · 7d 24% left\nOpenAI OAuth · 5h 0% left · exhausted"
+        );
+        assert!(usage_report(&[]).is_empty());
+    }
+
+    #[test]
+    fn context_summary_counts_the_next_request() {
+        let snapshot = json!({
+            "context_window": 200000,
+            "effective_tools": [{"name": "bash"}, {"name": "read"}],
+            "current_tools": [{"name": "bash"}],
+            "messages": [{"role": "user"}, {"role": "assistant"}, {"role": "user"}],
+            "system_prompt": {"static": "long prompt text"},
+        });
+        assert_eq!(
+            context_summary(&snapshot).unwrap(),
+            "Context window 200k · 2 tools · 3 messages"
+        );
+        // Unknown shape: no claim, so the caller can fall back.
+        assert!(context_summary(&json!({"system_prompt": {}})).is_none());
+        assert_eq!(
+            context_summary_from_window(crate::session::ContextWindow {
+                used: Some(12_000),
+                budget: Some(200_000),
+            })
+            .unwrap(),
+            "Context 12k of 200k tokens (6%)"
+        );
     }
 }

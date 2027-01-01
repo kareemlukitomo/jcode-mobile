@@ -407,6 +407,7 @@ fn interrupted_notice_stays_put_across_follow_animation_frames(cx: &mut TestAppC
         event(&mut app, text(&"Earlier streamed paragraph with wrapping words.\n\n".repeat(60)));
         app.session.notices.push(jcode_mobile_core::session::Notice {
             id: 9_000, kind: jcode_mobile_core::session::NoticeKind::Info, message: "Interrupted".into(),
+            expanded: false,
         });
         app.session.is_processing = true;
         app.session.is_reasoning = true;

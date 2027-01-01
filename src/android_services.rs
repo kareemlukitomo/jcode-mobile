@@ -295,6 +295,20 @@ pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeMedia(
     }
     emit(request, Event::Rejected("Could not attach this file."));
 }
+/// Android 16 sends the back gesture here instead of a key event.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_jcode_mobile_JcodeActivity_nativeBack(
+    _: JNIEnv,
+    _: JObject,
+) {
+    crate::system::request_back();
+}
+
+/// The app has no screen left to close, so the activity finishes itself.
+pub(crate) fn finish_activity() {
+    let _ = with(|env, obj| env.call_method(obj, "finishActivity", "()V", &[]).map(|_| ()));
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_jcode_mobile_AndroidServices_nativeResume(
     mut env: JNIEnv,

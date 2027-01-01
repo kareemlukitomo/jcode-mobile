@@ -520,6 +520,24 @@ pub(crate) fn request_refresh() {
     }
 }
 
+/// A system back gesture asked the app to go back. Android 16 delivers it
+/// through OnBackInvokedCallback, never as a key event.
+static BACK_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Java callbacks only enqueue work. Never enter a cache or call back into
+/// Java here: the GPUI thread may already be waiting for Android's UI thread.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn request_back() {
+    BACK_REQUESTED.store(true, Ordering::SeqCst);
+    request_refresh();
+}
+
+/// The app reads this once per frame. A back gesture is one event, so the
+/// flag clears as it is taken.
+pub(crate) fn take_back_request() -> bool {
+    BACK_REQUESTED.swap(false, Ordering::SeqCst)
+}
+
 #[cfg(any(target_os = "android", test))]
 fn install_refresh_channel(cx: &mut App) {
     use futures::StreamExt as _;

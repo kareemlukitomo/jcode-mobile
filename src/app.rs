@@ -49,6 +49,7 @@ mod coverage_inventory;
 mod default_dir;
 mod composer_commands;
 mod effort;
+mod model_sheet;
 mod self_hosted;
 mod pairing_qr;
 mod git_info;
@@ -3823,6 +3824,13 @@ impl MobileApp {
                 notice.message.lines().next().unwrap_or("")
             );
         }
+        // A report the user asked for opens at once, and its title is never
+        // repeated as the first line of the body.
+        if notice.expanded {
+            if let Some(rest) = parsed.detail.strip_prefix(parsed.title.as_str()) {
+                parsed.detail = rest.trim_start_matches('\n');
+            }
+        }
         self.render_notice(
             parsed,
             format!("live-notice-{}", notice.id),
@@ -4505,129 +4513,43 @@ impl MobileApp {
     /// Bottom sheet listing every model route, grouped by model. Tapping one
     /// switches the session to that model on that provider.
     fn render_model_picker(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        use jcode_mobile_core::routes::{method_label, route_spec};
-        let current_model = self.session.model_name.clone().unwrap_or_default();
-        let current_provider = self.session.provider_name.clone().unwrap_or_default();
-        let routes = &self.session.routes;
         let filter = self
             .model_filter
             .as_ref()
-            .map(|input| input.read(cx).text().trim().to_lowercase())
+            .map(|input| input.read(cx).text().to_owned())
             .unwrap_or_default();
-        let matches_filter = |r: &jcode_mobile_core::jcode_sdk::ModelRouteInfo| {
-            filter.is_empty()
-                || r.model.to_lowercase().contains(&filter)
-                || r.provider.to_lowercase().contains(&filter)
-                || method_label(r).to_lowercase().contains(&filter)
-        };
-        let route_row = |id: (&'static str, usize), r: &jcode_mobile_core::jcode_sdk::ModelRouteInfo| {
-            let selected = r.model == current_model && r.provider.eq_ignore_ascii_case(&current_provider);
-            let detail = [
-                method_label(r),
-                if r.available { "" } else { r.detail.as_str() },
-            ]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-            picker_row(id, r.provider.clone(), detail, selected, r.available, t)
-        };
+        let sheet = model_sheet::build(
+            &self.session.routes,
+            &self.session.available_models,
+            self.session.model_name.as_deref().unwrap_or_default(),
+            self.session.provider_name.as_deref().unwrap_or_default(),
+            &self.prefs.recent_models,
+            &filter,
+            self.model_show_unavailable,
+        );
         let mut rows = div().flex().flex_col().gap(px(2.));
-        if routes.is_empty() {
-            // Older servers: only bare model names.
-            for (i, m) in self.session.available_models.iter().enumerate() {
-                if !filter.is_empty() && !m.to_lowercase().contains(&filter) {
-                    continue;
-                }
-                let spec = m.clone();
-                let selected = *m == current_model;
+        for section in sheet.sections {
+            if !section.title.is_empty() {
                 rows = rows.child(
-                    picker_row(("bare", i), m.clone(), String::new(), selected, true, t).on_click(
-                        cx.listener(move |this, _, _, cx| this.pick_model(spec.clone(), cx)),
-                    ),
+                    label(section.title, t.text_secondary, 11.).px(px(6.)).pt(px(10.)).pb(px(2.)),
                 );
             }
-        }
-        // The current route first, then up to four recently used ones, then
-        // one section per provider with the current provider on top. A route
-        // the server cannot serve waits behind the toggle at the end.
-        let mut sections: Vec<(String, Vec<usize>)> = Vec::new();
-        let mut shown: Vec<usize> = Vec::new();
-        let current = routes.iter().position(|r| {
-            r.model == current_model && r.provider.eq_ignore_ascii_case(&current_provider)
-        });
-        if let Some(index) = current.filter(|&index| matches_filter(&routes[index])) {
-            sections.push(("Current".into(), vec![index]));
-            shown.push(index);
-        }
-        let mut recent = Vec::new();
-        for spec in self.prefs.recent_models.iter() {
-            if recent.len() >= 4 {
-                break;
-            }
-            let Some(index) = routes.iter().position(|r| route_spec(r) == *spec) else { continue };
-            if shown.contains(&index) || recent.contains(&index) || !matches_filter(&routes[index]) {
-                continue;
-            }
-            recent.push(index);
-        }
-        if !recent.is_empty() {
-            shown.extend(recent.iter().copied());
-            sections.push(("Recent".into(), recent));
-        }
-        let mut providers: Vec<&str> = Vec::new();
-        for r in routes.iter() {
-            if !providers.iter().any(|p| p.eq_ignore_ascii_case(&r.provider)) {
-                providers.push(r.provider.as_str());
-            }
-        }
-        let current_provider_first = |a: &&str, b: &&str| {
-            let rank = |p: &str| !p.eq_ignore_ascii_case(&current_provider);
-            rank(a).cmp(&rank(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
-        };
-        providers.sort_by(current_provider_first);
-        let mut hidden = 0usize;
-        for provider in providers {
-            let mut list = Vec::new();
-            for (index, r) in routes.iter().enumerate() {
-                if !r.provider.eq_ignore_ascii_case(provider) || shown.contains(&index) {
-                    continue;
-                }
-                if !matches_filter(r) {
-                    continue;
-                }
-                if !r.available && !self.model_show_unavailable {
-                    hidden += 1;
-                    continue;
-                }
-                list.push(index);
-            }
-            if list.is_empty() {
-                continue;
-            }
-            let title = if provider.trim().is_empty() { "Other".to_string() } else { provider.to_string() };
-            sections.push((title, list));
-        }
-        for (title, list) in sections {
-            rows = rows.child(
-                label(title, t.text_secondary, 11.).px(px(6.)).pt(px(10.)).pb(px(2.)),
-            );
-            for index in list {
-                let r = &routes[index];
-                let spec = route_spec(r);
-                let row = route_row(("route", index), r);
-                rows = rows.child(if r.available {
-                    row.on_click(cx.listener(move |this, _, _, cx| this.pick_model(spec.clone(), cx)))
-                } else {
-                    row
+            for row in section.rows {
+                let element =
+                    picker_row(row.id, row.title, row.detail, row.selected, row.available, t);
+                rows = rows.child(match row.spec {
+                    Some(spec) => element.on_click(cx.listener(move |this, _, _, cx| {
+                        this.pick_model(spec.clone(), cx)
+                    })),
+                    None => element,
                 });
             }
         }
-        if hidden > 0 {
+        if sheet.hidden > 0 {
             rows = rows.child(
                 picker_row(
                     ("unavailable", 0),
-                    format!("Show {hidden} unavailable"),
+                    format!("Show {} unavailable", sheet.hidden),
                     String::new(),
                     false,
                     true,
@@ -4638,7 +4560,7 @@ impl MobileApp {
                     cx.notify();
                 })),
             );
-        } else if self.model_show_unavailable && !routes.is_empty() {
+        } else if self.model_show_unavailable && !self.session.routes.is_empty() {
             rows = rows.child(
                 picker_row(("unavailable", 1), "Hide unavailable".into(), String::new(), false, true, t)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -4647,7 +4569,7 @@ impl MobileApp {
                     })),
             );
         }
-        let empty = routes.is_empty() && self.session.available_models.is_empty();
+        let empty = self.session.routes.is_empty() && self.session.available_models.is_empty();
         div()
             // The modal owns its whole backdrop. Otherwise a row can close
             // the sheet and the same click can reopen it via metadata below.
@@ -4760,7 +4682,7 @@ impl MobileApp {
                         .session
                         .provider_name
                         .as_deref()
-                        .is_some_and(|provider| route.provider.eq_ignore_ascii_case(provider))
+                        .is_some_and(|provider| model_sheet::same_provider(&route.provider, provider))
                     && jcode_mobile_core::routes::route_spec(route) == spec
             })
         };
@@ -4996,6 +4918,16 @@ impl Render for MobileApp {
         }
         if self.screen == Screen::Chat {
             self.sync_review_stack(cx);
+        }
+        // A report the user asked for opens with its body visible. Seeding the
+        // shared set keeps the header tap able to close it again.
+        for n in self.session.notices.iter() {
+            if n.expanded {
+                let key = format!("live-notice:{}", n.id);
+                if !self.expanded_notices.contains(&key) {
+                    self.expanded_notices.insert(key);
+                }
+            }
         }
         if !self.offline {
             let visible = self.session.session_id.clone().filter(|_| !self.review_is_empty());

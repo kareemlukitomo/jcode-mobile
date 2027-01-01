@@ -19,6 +19,7 @@ public final class JcodeActivity extends NativeActivity {
     private AndroidServices services;
     private GpuiInput input;
     private native void nativeInitInput();
+    private native void nativeBack();
     private boolean resumed;
     private static native void nativeConfigureDebugDemo(String mode);
     private static native void nativeConfigureDebugShareProbe(String directory);
@@ -43,6 +44,15 @@ public final class JcodeActivity extends NativeActivity {
         }
     }
 
+    /** API 33+ delivers back as a callback, never as a KEYCODE_BACK event. */
+    private static final class Api33 {
+        static void install(JcodeActivity activity) {
+            android.window.OnBackInvokedCallback callback = activity::nativeBack;
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        }
+    }
+
     @Override public void onCreate(Bundle state) {
         // Only debug APKs expose this shared Rust demo route. Release strips the call.
         if (BuildConfig.DEBUG && getIntent() != null) {
@@ -60,6 +70,7 @@ public final class JcodeActivity extends NativeActivity {
         input = new GpuiInput(this);
         addContentView(input, new ViewGroup.LayoutParams(1, 1));
         if (android.os.Build.VERSION.SDK_INT >= 30) Api30.install(this);
+        if (android.os.Build.VERSION.SDK_INT >= 33) Api33.install(this);
     }
 
     private <T> T gpuiUi(Callable<T> action, T fallback) {

@@ -86,7 +86,7 @@ impl MobileApp {
             }
             "effort" => {
                 let effort = argument.to_ascii_lowercase();
-                if EFFORTS.contains(&effort.as_str()) {
+                if EFFORTS.contains(&effort.as_str()) && self.effort_offered(&effort) {
                     haptics::play(Haptic::Selection);
                     let value = effort.clone();
                     self.send(|id| Request::SetReasoningEffort { id, effort });

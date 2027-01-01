@@ -144,6 +144,13 @@ public final class AndroidServices {
         surfaces.setPaused(true);
         closeVideo(); stopObservingSettings(); audioStop();
     }
+    /** Nothing in the app claimed back, so Android leaves the app. */
+    public void finishActivity() {
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing()) activity.finish();
+        });
+    }
+
     public void onDestroy() { foreground = false; TurnKeepAliveService.cancel(activity);
         networkPath.stop();
         closeVideo();

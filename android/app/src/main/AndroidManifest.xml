@@ -17,7 +17,7 @@
         <service android:name=".TurnKeepAliveService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="shortService" />
         <provider android:name=".AndroidServices$AttachmentProvider" android:authorities="org.jcode.mobile.attachments" android:exported="false" android:grantUriPermissions="true" />
         <!-- Service-only NativeActivity subclass. GPUI owns the entire window. -->
-        <activity android:name=".JcodeActivity" android:launchMode="singleTop" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale">
+        <activity android:name=".JcodeActivity" android:launchMode="singleTop" android:exported="true" android:enableOnBackInvokedCallback="true" android:windowSoftInputMode="adjustResize" android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale">
             <meta-data android:name="android.app.lib_name" android:value="jcode_mobile" />
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter>

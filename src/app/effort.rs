@@ -14,6 +14,21 @@ const EFFORTS: [(&str, &str, &str); 6] = [
 ];
 
 impl MobileApp {
+    /// Claude has no `minimal` effort: the server rejects it.
+    fn claude_route(&self) -> bool {
+        self.session
+            .provider_name
+            .as_deref()
+            .into_iter()
+            .chain(self.session.serving_route.as_ref().and_then(|r| r.provider))
+            .any(|name| crate::labels::pretty_provider(name) == "Anthropic")
+    }
+
+    /// Whether the attached provider accepts this effort value.
+    pub(super) fn effort_offered(&self, value: &str) -> bool {
+        value != "minimal" || !self.claude_route()
+    }
+
     /// Effort chips for the attached model. Hidden until a session exists.
     pub(super) fn render_effort_row(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if self.session.session_id.is_none() || self.session.model_name.is_none() {
@@ -26,6 +41,9 @@ impl MobileApp {
             .or_else(|| self.session.serving_route.as_ref().and_then(|r| r.reasoning_effort.clone()));
         let mut row = div().flex().flex_wrap().gap(px(6.)).px(px(16.)).pb(px(8.));
         for (id, value, name) in EFFORTS {
+            if !self.effort_offered(value) {
+                continue;
+            }
             let selected = current.as_deref() == Some(value);
             row = row.child(
                 div()

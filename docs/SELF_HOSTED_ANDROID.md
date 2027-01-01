@@ -64,7 +64,7 @@ The app keeps its own heartbeat on the `/api` socket. It sends a ping every 20 s
 
 A sheet drag starts only on the sheet handle and title. The model chips below them are tap targets.
 
-The Android back key closes the most local surface first: the keyboard and command list, the sheet, a menu, the folder sheet, the drawer, then the settings screen.
+The Android back key closes the most local surface first: the keyboard and command list, the sheet, a menu, the folder sheet, the drawer, then the settings screen. Android 13 and later send back through an OnBackInvokedCallback, so the app receives the gesture before the system closes it.
 
 A self-hosted link retries without a limit while the app is in the foreground. The waits are 1, 2, 4 and 8 seconds, then 10 seconds for every later attempt. A lost node can stay down for minutes, so the link waits for it. A foreground wake, a returning network path or a tap on the banner starts the next attempt at once. Only a rejected pairing stops the link. The banner stays one line and shows no error box while the link retries.
 
@@ -80,16 +80,16 @@ When the server reloads the session during a turn, it sends `session_recovery`. 
 
 Type `/` in the composer to see the command list. A tap runs the command and clears the composer.
 
-1. `compact`, `clear` and `usage` run on the server for the current session. The `usage` reply appears as a notice in the transcript.
+1. `compact`, `clear` and `usage` run on the server for the current session. The `usage` reply opens in the transcript with one line per account, already expanded.
 2. `model` and `effort` open the model sheet. `model <text>` fills its filter, and `effort <value>` sets the effort at once.
-3. `context`, `skills` and `memory` ask the server and show its answer as a notice in the transcript.
+3. `context`, `skills` and `memory` ask the server. `context` shows a short count of the window, tools and messages. The others show the server answer as a notice in the transcript.
 4. `help` leaves `/` in the composer so the list stays open.
 
 Any other text that starts with a slash is sent to the agent as a normal prompt.
 
 ## Model sheet
 
-The sheet lists the current route first, then up to four recently used routes from this device, then one section per provider with the current provider on top. The filter field narrows the list by model, provider or method. Routes the server cannot serve wait behind a "Show N unavailable" row. The effort chips sit under the title; only the handle and the title drag the sheet.
+The sheet lists the current route first, then up to four recently used routes from this device, then one section per provider. Each row shows the model name, with the login type under it. Sections read Claude, OpenCode Go, DeepSeek, then the rest, and each section lists the newest model first. A section with no usable route stays hidden. The filter field narrows the list by model, provider or method. Routes the server cannot serve wait behind a "Show N unavailable" row. The effort chips sit under the title, and Claude has no Minimal chip because the server rejects that value. Only the handle and the title drag the sheet.
 
 ## Checks on the phone
 

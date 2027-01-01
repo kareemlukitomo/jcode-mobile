@@ -44,6 +44,10 @@ impl MobileApp {
         for id in system::take_spotlight_opens() {
             self.open_session(id, None, cx);
         }
+        if system::take_back_request() && !self.system_back(window, cx) {
+            // Nothing in the app claimed back: Android leaves the app.
+            crate::platform::leave_app();
+        }
         if self.account.is_some() {
             system::index_sessions(
                 (cx.entity_id(), self.auth_generation),
