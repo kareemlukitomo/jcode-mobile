@@ -99,13 +99,19 @@ Row 1 reads the server version, the model, the effort and the account limits as 
 
 The version comes from `GET /health` and the app reads it on each connect and on each return to the foreground. The same reply carries the `git` flag, and the app shows the Git cell only when that flag is true. An older gateway reports no flag, so the cell stays out. A 404 answer to `GET /git` names a missing folder, not an old gateway. The Git cell comes from `GET /git` in the terminal footer form, such as `master +1 ~1 ?1 ↑2 ↓1`. A zero count stays out. The app reads Git on attach, when a turn ends, on return to the foreground and when the sheet opens. No timer polls it.
 
-Each cell is one touch target of 44 points. A tap on the model or the effort opens the model sheet, a tap on a limit sends `/usage`, a tap on the folder opens the folder sheet, a tap on the session copies the shown name and a tap on the Git state opens the changes sheet.
+Each row is one text line in a 22 point band. Both rows together take 44 points, and the cells reach 6 points beyond their band as a touch area with no layout height: row 1 up toward the composer edge and row 2 down toward the screen edge.
 
-A limit reads in the plain text colour under 75% used, in amber from 75% and in red from 90%. The context cell follows the same thresholds. The model keeps the pink of the old composer line.
+A tap on the model or the effort opens the model sheet, a tap on a limit sends `/usage`, a tap on the folder opens the folder sheet, a tap on the session copies the shown name and a tap on the Git state opens the changes sheet.
 
-A tap on the context asks `Compact this session?` with **Compact** and **Cancel**. Nothing compacts before **Compact** is tapped. During a turn the question reads `A turn is running. Compact when it ends?` and **Compact** stays disabled. A back press closes the question first. When a row is too narrow the app drops the short cells in this order: version, model, effort on row 1 and session, folder, Git on row 2. The limits and the context stay whole.
+A limit reads in the plain text colour under 75% used, in amber from 75% and in red from 90%. The context cell follows the same thresholds. The model keeps the pink of the old composer line. On a light theme the amber and the red are the darker shades, because the theme warning colour reads grey on paper. The app also tells Android to draw dark status bar icons on a light theme.
 
-The server sends no context use on attach. The app remembers the last prompt tokens and budget for each session with the fingerprint of the newest prompt of that measurement. After a restart it shows the value only while the newest prompt is the same. A compaction drops the value.
+A tap on the context asks `Compact this session?` with **Compact** and **Cancel**. The question covers the two bar rows instead of pushing the chat up. Nothing compacts before **Compact** is tapped. During a turn the question reads `A turn is running. Compact when it ends?` and **Compact** stays disabled. A back press closes the question first.
+
+Row 1 keeps the limits whole and drops the shortest cell first: the version, then the model, then the effort. Row 2 keeps the Git state and the context whole, then the folder, and the session title takes what is left with an ellipsis. A title under six characters hides instead.
+
+The context use comes from the history reply. The last assistant row with `response_stats.prompt_tokens` names the prompt tokens of the last measured turn. The budget is not in that reply, so the app keeps the last effective budget per model on the phone, such as 1M for Opus 5.6, and shows a share only for a known budget. With no budget it shows `ctx 13k`. A compaction marker after the last measurement hides the value until the next turn measures again. An older server that sends no statistics falls back to the value this device measured last, matched by the newest prompt.
+
+Git is read on attach, when a turn ends, on return to the foreground, when the sheet opens and whenever the shown session changes. The last answer stays per session, so a switch shows it at once and the fresh read replaces it. No timer polls it.
 
 A route that needs a browser, such as a `chatgpt-web` route, cannot serve a session. The model sheet never offers it and never lists it under Recent. It reads only behind the "Show N unavailable" row and cannot be picked there.
 
@@ -153,3 +159,11 @@ Run these checks on the signed preview build with a live gateway. Report the bui
 34. Send enough prompts to fill the context. Make sure that the context share stays after a reattach and that a compaction drops it.
 35. Open the model sheet. Make sure that no Recent row and no section lists a model that needs a browser.
 36. Turn the text size up to the largest value. Make sure that the two bar rows fit, that 5h, 7d and the context stay whole, and that each tap still works.
+37. Measure the two bar rows. Make sure that they take about 44 points in total, that the top row sits next to the composer and that a tap just above the top row and just below the bottom row still acts on the bar.
+38. Open a chat with a long title and one changed file. Make sure that the Git state and the context stay whole and that the title ends in an ellipsis while 6 characters still show.
+39. End a turn in that chat. Make sure that the title is still there with a shorter ellipsis and that no cell drops.
+40. Switch between two tabs and open a chat from the drawer. Make sure that the Git cell shows the last value of that session at once and then the fresh value, with no need to leave the app.
+41. Close the app and open the same chat again. Make sure that the context cell shows a share or a count from the history reply.
+42. Compact the chat. Make sure that the context cell hides until the next turn measures again.
+43. Switch to the light theme. Make sure that the amber and the red read clearly on the light background and that the status bar icons are dark.
+44. Tap a subfolder in the folder sheet and then Use this folder. Make sure that the chat uses that folder and that the sheet closes.

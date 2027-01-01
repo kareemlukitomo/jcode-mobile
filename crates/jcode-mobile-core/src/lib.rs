@@ -5,6 +5,7 @@
 pub mod account_usage;
 pub mod agents;
 pub mod apple;
+pub mod bar;
 pub mod cloud;
 mod cloud_direct;
 pub mod cloud_login;

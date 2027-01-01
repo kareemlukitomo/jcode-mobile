@@ -641,6 +641,11 @@ impl MobileApp {
         cx.notify();
     }
 
+    /// True when the bar shows another session than the last Git read.
+    pub(super) fn session_git_moved(&self) -> bool {
+        self.git_info.context.as_ref() != Some(&self.git_context())
+    }
+
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
         self.refresh_git_with(false, cx);
     }
@@ -692,6 +697,16 @@ impl MobileApp {
         let moved = self.git_info.context.as_ref() != Some(&context);
         self.git_info.context = Some(context.clone());
         if !keep_snapshot && moved { self.git_info.snapshot = None; }
+        // A session this phone already read answers at once from the cache.
+        if let Some(snapshot) = jcode_mobile_core::git_info::snapshot_key(
+            context.1.as_deref(),
+            context.2.as_deref(),
+        )
+        .as_deref()
+        .and_then(|key| self.git_cache.get(key))
+        {
+            self.git_info.snapshot = Some(snapshot.clone());
+        }
         self.git_info.last_inspection = Some(std::time::Instant::now());
         self.git_info.error = None;
         self.git_info.loading = false;
@@ -750,6 +765,12 @@ impl MobileApp {
                     }));
                 self.session.git_branch = self.session.repo_root.as_ref()
                     .and_then(|_| Some((context.2.clone()?, snapshot.branch.clone())));
+                if let Some(key) = jcode_mobile_core::git_info::snapshot_key(
+                    context.1.as_deref(),
+                    context.2.as_deref(),
+                ) {
+                    self.git_cache.remember(&key, snapshot.clone());
+                }
                 self.git_info.snapshot = Some(snapshot);
             }
             GitCheck::Checked(_) => {
@@ -770,6 +791,18 @@ impl MobileApp {
     pub(super) fn tick_git_summary(&mut self, cx: &mut Context<Self>) {
         if self.git_info.context.as_ref().is_some_and(|c| *c != self.git_context()) {
             self.git_info = GitState::default();
+            // Show the last answer for the session now in front at once. The
+            // fresh read follows as soon as the session attaches.
+            let context = self.git_context();
+            if let Some(snapshot) = jcode_mobile_core::git_info::snapshot_key(
+                context.1.as_deref(),
+                context.2.as_deref(),
+            )
+            .as_deref()
+            .and_then(|key| self.git_cache.get(key))
+            {
+                self.git_info.snapshot = Some(snapshot.clone());
+            }
         }
         if self.is_local_chat() {
             if self.computer_git().is_none() || self.git_info.snapshot.is_some() {

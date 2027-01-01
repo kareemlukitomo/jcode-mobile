@@ -154,6 +154,10 @@ pub fn refresh(cx: &mut App) -> bool {
         } else {
             Theme::pure_black()
         });
+        // The status bar is transparent. Tell Android when its icons must turn
+        // dark, or white icons vanish on the light theme.
+        #[cfg(target_os = "android")]
+        crate::android_services::set_light_status_bars(light);
     }
     changed
 }

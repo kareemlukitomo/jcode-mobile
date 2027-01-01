@@ -173,6 +173,49 @@ pub fn bar_summary(snapshot: &GitSnapshot) -> Option<String> {
     Some(parts.join(" "))
 }
 
+/// How many sessions keep their last Git answer.
+const SNAPSHOT_CACHE: usize = 8;
+
+/// The last Git answer per session and folder. Switching tabs or opening
+/// another chat shows the last known state at once, then the fresh read
+/// replaces it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SnapshotCache {
+    entries: Vec<(String, GitSnapshot)>,
+}
+
+/// Identity of one Git context: the session that reads it and its folder.
+pub fn snapshot_key(session_id: Option<&str>, working_dir: Option<&str>) -> Option<String> {
+    let dir = working_dir?.trim();
+    if dir.is_empty() {
+        return None;
+    }
+    Some(format!("{}|{dir}", session_id.unwrap_or_default()))
+}
+
+impl SnapshotCache {
+    pub fn get(&self, key: &str) -> Option<&GitSnapshot> {
+        self.entries
+            .iter()
+            .find(|(entry, _)| entry == key)
+            .map(|(_, snapshot)| snapshot)
+    }
+
+    pub fn remember(&mut self, key: &str, snapshot: GitSnapshot) {
+        self.entries.retain(|(entry, _)| entry != key);
+        self.entries.insert(0, (key.to_string(), snapshot));
+        self.entries.truncate(SNAPSHOT_CACHE);
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Inspect an existing repository, without fetching, writing the index, running
 /// hooks or starting the API server. Detached and unborn HEADs are supported.
 /// SSH execution is bounded to eight seconds and 64 KiB, including stderr.
@@ -441,6 +484,44 @@ mod tests {
         ] {
             assert!(!safe_subject(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn git_bar_cache_keeps_the_last_answer_per_session() {
+        let snapshot = |branch: &str| GitSnapshot {
+            root: "/srv/home/app".into(),
+            branch: branch.into(),
+            status: String::new(),
+            recent_commits: String::new(),
+            commits: None,
+            diff_stat: String::new(),
+            ahead: 0,
+            behind: 0,
+        };
+        let key = snapshot_key(Some("a"), Some("/srv/home/app")).expect("a key");
+        assert_eq!(key, "a|/srv/home/app");
+        assert_eq!(snapshot_key(None, Some("  ")), None);
+        assert_eq!(snapshot_key(Some("a"), None), None);
+        let mut cache = SnapshotCache::default();
+        assert!(cache.get(&key).is_none());
+        cache.remember(&key, snapshot("master"));
+        assert_eq!(cache.get(&key).unwrap().branch, "master");
+        // A switch to another session keeps both answers apart.
+        let other = snapshot_key(Some("b"), Some("/srv/home/other")).unwrap();
+        cache.remember(&other, snapshot("dev"));
+        assert_eq!(cache.get(&key).unwrap().branch, "master");
+        assert_eq!(cache.get(&other).unwrap().branch, "dev");
+        // A fresh read replaces the old answer for the same session.
+        cache.remember(&key, snapshot("master"));
+        assert_eq!(cache.len(), 2);
+        // The cache keeps a phone-sized handful, newest first.
+        for index in 0..12 {
+            let key = snapshot_key(Some(&format!("s{index}")), Some("/srv/home/app")).unwrap();
+            cache.remember(&key, snapshot("main"));
+        }
+        assert_eq!(cache.len(), SNAPSHOT_CACHE);
+        assert!(cache.get(&key).is_none(), "the oldest entry is gone");
+        assert!(cache.get("s11|/srv/home/app").is_some());
     }
 
     #[test]

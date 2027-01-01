@@ -189,6 +189,71 @@ fn the_measured_context_use_survives_a_reattach_when_the_newest_prompt_is_the_sa
 }
 
 #[test]
+fn the_history_prompt_tokens_fill_the_window_without_a_stored_sample() {
+    // A session this phone never ran a turn in: only the history knows.
+    let mut session = SessionState::default();
+    session.session_id = Some("s".into());
+    session.apply(event(json!({"ev":"attached", "session":{"session_id":"s", "status":"idle"}})));
+    session.apply(event(json!({"ev":"history", "session_id":"s", "messages":[
+        {"role":"user","content":"first"},
+        {"role":"assistant","content":"one","response_stats":{"input_tokens":29,"output_tokens":40,"prompt_tokens":5_000}},
+        {"role":"user","content":"second"},
+        {"role":"assistant","content":"two","response_stats":{"input_tokens":29,"output_tokens":40,"prompt_tokens":12_726}}
+    ]})));
+    assert_eq!(session.context_window.used, Some(12_726), "the last measured turn");
+    assert_eq!(session.context_window.budget, None, "the history carries no budget");
+    let sample = session.context_sample.expect("the history refreshes the stored sample");
+    assert_eq!(sample.used, 12_726);
+    assert_eq!(sample.prompts, 2);
+}
+
+#[test]
+fn a_compaction_after_the_last_history_measurement_hides_the_value() {
+    let mut session = SessionState::default();
+    session.session_id = Some("s".into());
+    session.apply(event(json!({"ev":"attached", "session":{"session_id":"s", "status":"idle"}})));
+    session.apply(event(json!({"ev":"history", "session_id":"s", "messages":[
+        {"role":"user","content":"first"},
+        {"role":"assistant","content":"one","response_stats":{"prompt_tokens":9_000}},
+        {"role":"system","content":"Session compacted. Earlier messages were summarized."}
+    ]})));
+    assert!(session.context_window.used.is_none(), "a compaction makes the old count stale");
+    assert!(session.context_sample.is_none());
+}
+
+#[test]
+fn a_hidden_pre_compaction_measurement_is_not_shown() {
+    let stub = "Earlier conversation compacted - 4 historical messages hidden from the UI. Scroll to the top to load older history. Hidden user prompts: 2.";
+    let hidden = json!([
+        {"role":"system","content":stub},
+        {"role":"user","content":"first"},
+        {"role":"assistant","content":"one","response_stats":{"prompt_tokens":9_000}},
+        {"role":"user","content":"second"},
+        {"role":"assistant","content":"two","response_stats":{"prompt_tokens":12_000}}
+    ]);
+    let mut session = SessionState::default();
+    session.session_id = Some("s".into());
+    session.apply(event(json!({"ev":"attached", "session":{"session_id":"s", "status":"idle"}})));
+    session.apply(event(json!({"ev":"history", "session_id":"s", "messages":hidden})));
+    assert!(session.context_window.used.is_none(), "both turns sit in the hidden part");
+
+    // A turn after the compaction measures again and shows again.
+    let mut measured = SessionState::default();
+    measured.session_id = Some("s".into());
+    measured.apply(event(json!({"ev":"attached", "session":{"session_id":"s", "status":"idle"}})));
+    measured.apply(event(json!({"ev":"history", "session_id":"s", "messages":[
+        {"role":"system","content":stub},
+        {"role":"user","content":"first"},
+        {"role":"assistant","content":"one","response_stats":{"prompt_tokens":9_000}},
+        {"role":"user","content":"second"},
+        {"role":"assistant","content":"two","response_stats":{"prompt_tokens":12_000}},
+        {"role":"user","content":"third"},
+        {"role":"assistant","content":"three","response_stats":{"prompt_tokens":15_000}}
+    ]})));
+    assert_eq!(measured.context_window.used, Some(15_000));
+}
+
+#[test]
 fn the_context_command_reads_first_when_no_measurement_exists() {
     let mut session = SessionState::default();
     session.session_id = Some("s".into());

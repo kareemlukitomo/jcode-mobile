@@ -131,8 +131,8 @@ impl MobileApp {
         let here = browse.path.clone();
         let mut slot = 0;
         if !here.is_empty() {
-            let path = here.clone();
-            rows.push(self.server_dir_row(t, "server-use", slot, "Use this folder".into(), here.clone(), Some(path), cx));
+            // None selects the folder the picker shows; a path would open it.
+            rows.push(self.server_dir_row(t, "server-use", slot, "Use this folder".into(), here.clone(), None, cx));
             slot += 1;
         }
         if let Some(parent) = browse.parent.clone() {

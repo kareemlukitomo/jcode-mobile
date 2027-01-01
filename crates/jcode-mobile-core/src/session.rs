@@ -69,6 +69,69 @@ fn hidden_user_prompts(messages: &[HistoryMessage]) -> Option<usize> {
     Some(count as usize)
 }
 
+/// A compaction row. The daemon writes a system row when it compacts, so a
+/// marker after the last measurement makes that measurement stale.
+fn compaction_marker(message: &HistoryMessage) -> bool {
+    if message.role == "compaction" {
+        return true;
+    }
+    if message.role != "system" || message.tool.is_some() || message.response_stats.is_some() {
+        return false;
+    }
+    let head: String = message
+        .content
+        .chars()
+        .take(256)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    head.contains("compacted") || head.contains("compaction")
+}
+
+/// What the stored history says about the context use. The daemon records
+/// `prompt_tokens` on the last assistant row of a turn, the same number the
+/// live `token_usage` event reports, so a restart needs no memory of its own.
+enum HistoryContext {
+    /// The history measured nothing: fall back to the stored sample.
+    Unknown,
+    /// A compaction came after the last measurement.
+    Stale,
+    Measured(u64),
+}
+
+fn history_context(messages: &[HistoryMessage], hidden_prompts: Option<usize>) -> HistoryContext {
+    let mut prompts = 0usize;
+    let mut last: Option<(usize, u64)> = None;
+    let mut marker_after = false;
+    for message in messages {
+        if message.role == "user" {
+            prompts += 1;
+        }
+        let measured = message
+            .response_stats
+            .as_ref()
+            .and_then(|stats| stats.prompt_tokens)
+            .filter(|&tokens| tokens > 0);
+        if let Some(tokens) = measured {
+            last = Some((prompts, tokens));
+            marker_after = false;
+        } else if compaction_marker(message) {
+            marker_after = true;
+        }
+    }
+    match last {
+        None => HistoryContext::Unknown,
+        Some(_) if marker_after => HistoryContext::Stale,
+        Some((ordinal, _))
+            if messages.first().is_some_and(compaction_marker)
+                && hidden_prompts.is_some_and(|hidden| hidden > 0 && ordinal <= hidden) =>
+        {
+            // The row sits inside the hidden, pre-compaction part of the stub.
+            HistoryContext::Stale
+        }
+        Some((_, tokens)) => HistoryContext::Measured(tokens),
+    }
+}
+
 /// These indexes only reconcile live assistant entries with a snapshot.
 /// A fresh open has no tail, so hashing the entire transcript buys nothing.
 fn history_tail_indexes(messages: &[HistoryMessage], has_tail: bool) -> (HashSet<&str>, HashSet<&str>) {
@@ -2290,6 +2353,7 @@ impl SessionState {
     ) {
         self.synced_todo_replay = None;
         let previous_base = self.hidden_user_prompts;
+        let history_context = history_context(&messages, self.hidden_user_prompts);
         self.hidden_user_prompts = if messages.first().is_some_and(|row| {
             row.role == "system"
                 && (row.content.starts_with("Earlier conversation compacted - ")
@@ -2524,11 +2588,38 @@ impl SessionState {
         let end = self.hidden_user_prompts.unwrap_or_default() + prompt_ordinal;
         self.reconcile_prompt_echoes(end, previous_base.is_some() && self.hidden_user_prompts.is_some(),
             &previous[live_from..], &local_images);
-        self.restore_context_window();
+        self.apply_history_context(history_context);
     }
 
-    /// The server sends no context use on attach. Reuse the value this device
-    /// measured, but only while the session holds the same prompt count.
+    /// The history reply carries the prompt tokens of the last measured turn.
+    /// A compaction after it hides the value until the next turn measures.
+    fn apply_history_context(&mut self, context: HistoryContext) {
+        match context {
+            HistoryContext::Measured(tokens) => {
+                let budget = self
+                    .context_window
+                    .budget
+                    .filter(|&budget| budget > 0)
+                    .map(|budget| budget as u64)
+                    .or_else(|| self.context_sample.and_then(|sample| sample.budget));
+                self.context_window.used = Some(tokens);
+                self.context_sample = Some(crate::prefs::ContextSample {
+                    used: tokens,
+                    budget: budget.filter(|&budget| budget > 0),
+                    prompts: self.prompt_count(),
+                    newest_prompt: self.newest_prompt(),
+                });
+            }
+            HistoryContext::Stale => {
+                self.context_window.used = None;
+                self.context_sample = None;
+            }
+            HistoryContext::Unknown => self.restore_context_window(),
+        }
+    }
+
+    /// A server that reports no history statistics: reuse the value this
+    /// device measured, but only while the session holds the same prompt count.
     fn restore_context_window(&mut self) {
         if self.context_window != ContextWindow::default() {
             return;

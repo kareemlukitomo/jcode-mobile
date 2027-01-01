@@ -304,6 +304,20 @@ pub extern "system" fn Java_org_jcode_mobile_JcodeActivity_nativeBack(
     crate::system::request_back();
 }
 
+/// Dark status bar icons on a light app theme, white on a dark one. Android
+/// keeps the bar transparent, so white icons vanish on the light background.
+pub(crate) fn set_light_status_bars(light: bool) {
+    let _ = with(|env, obj| {
+        env.call_method(
+            obj,
+            "setLightStatusBars",
+            "(Z)V",
+            &[JValue::Bool(u8::from(light))],
+        )
+        .map(|_| ())
+    });
+}
+
 /// The app has no screen left to close, so the activity finishes itself.
 pub(crate) fn finish_activity() {
     let _ = with(|env, obj| env.call_method(obj, "finishActivity", "()V", &[]).map(|_| ()));

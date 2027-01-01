@@ -199,6 +199,8 @@ pub struct MobileApp {
     server_git: bool,
     /// The compact confirmation under the bottom bar.
     bar_confirm: bool,
+    /// Last Git answer per session, so a switch shows it at once.
+    git_cache: jcode_mobile_core::git_info::SnapshotCache,
     email: Entity<TextInput>,
     code: Entity<TextInput>,
     login_token: Option<String>,
@@ -487,6 +489,7 @@ impl MobileApp {
             server_version: None,
             server_git: false,
             bar_confirm: false,
+            git_cache: jcode_mobile_core::git_info::SnapshotCache::default(),
             email,
             code,
             login_token: None,
@@ -1785,10 +1788,13 @@ impl MobileApp {
                             this.seed_startup_cloud(&sessions, cx);
                         }
                         this.sync_context_sample();
-                        // Git is read on attach and when a turn ends, never on a timer.
+                        this.remember_context_budget();
+                        // Git is read on attach, when a turn ends and whenever
+                        // the shown session changes. Never on a timer.
                         if this.self_hosted()
                             && (was && !this.session.is_processing
-                                || !was_connected && this.session.phase == ConnectionPhase::Connected)
+                                || !was_connected && this.session.phase == ConnectionPhase::Connected
+                                || this.session_git_moved())
                         {
                             this.refresh_git(cx);
                         }
@@ -4706,6 +4712,22 @@ impl MobileApp {
         let id = self.session.session_id.clone();
         let sample = self.session.context_sample;
         self.store_context_sample(id.as_deref(), sample);
+    }
+
+    /// The history reply carries the prompt tokens but no budget. Keep the
+    /// last budget this session reported, keyed by its model.
+    fn remember_context_budget(&mut self) {
+        let Some(budget) = self.session.context_window.budget.filter(|&budget| budget > 0) else {
+            return;
+        };
+        let Some(model) = self.session.model_name.clone() else { return };
+        if self.prefs.model_budget(&model) == Some(budget as u64) {
+            return;
+        }
+        self.prefs.remember_model_budget(&model, budget as u64);
+        if !self.offline {
+            let _ = PrefsStore::default_location().save(&self.prefs);
+        }
     }
 
     fn store_context_sample(&mut self, id: Option<&str>, sample: Option<jcode_mobile_core::prefs::ContextSample>) {

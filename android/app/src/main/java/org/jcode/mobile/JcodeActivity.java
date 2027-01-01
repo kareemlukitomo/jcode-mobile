@@ -42,6 +42,32 @@ public final class JcodeActivity extends NativeActivity {
             });
             decor.requestApplyInsets();
         }
+
+        static void setLightStatusBars(android.view.Window window, boolean light) {
+            android.view.WindowInsetsController controller = window.getInsetsController();
+            if (controller == null) return;
+            int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+            controller.setSystemBarsAppearance(light ? mask : 0, mask);
+        }
+    }
+
+    /** Dark icons on a light status bar. Called from Rust on a theme change. */
+    static void setLightStatusBars(android.app.Activity activity, final boolean light) {
+        android.view.Window window = activity.getWindow();
+        if (window == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            Api30.setLightStatusBars(window, light);
+            return;
+        }
+        try {
+            android.view.View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (light) flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            else flags &= ~android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            decor.setSystemUiVisibility(flags);
+        } catch (RuntimeException ignored) {
+            // A lost window must never take the app down.
+        }
     }
 
     /** API 33+ delivers back as a callback, never as a KEYCODE_BACK event. */

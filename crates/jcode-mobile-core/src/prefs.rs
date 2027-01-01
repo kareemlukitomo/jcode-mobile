@@ -36,6 +36,18 @@ pub struct Prefs {
     /// none on attach, so a restart reads the value it measured itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_samples: Vec<ContextSampleEntry>,
+    /// Last effective context budget per model, newest first. A history reply
+    /// carries the prompt tokens but no budget, so the phone remembers the
+    /// budget it saw for that model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_budgets: Vec<ModelBudget>,
+}
+
+/// The context budget one model last reported, such as 1M for Opus 5.6.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelBudget {
+    pub model: String,
+    pub budget: u64,
 }
 
 /// Prompt tokens of one measured turn, its budget and how many prompts the
@@ -81,12 +93,15 @@ impl Default for Prefs {
             disable_bluetooth_mic: true,
             recent_models: Vec::new(),
             context_samples: Vec::new(),
+            model_budgets: Vec::new(),
         }
     }
 }
 
 /// Remembered sessions. A phone keeps a handful, not a history.
 const CONTEXT_SAMPLES: usize = 16;
+/// Remembered model budgets. One entry per model name.
+const MODEL_BUDGETS: usize = 16;
 
 impl Prefs {
     /// Normalized setter: trims, drops a trailing slash (but keeps `/`), and
@@ -112,6 +127,29 @@ impl Prefs {
 
     pub fn forget_context_sample(&mut self, session: &str) {
         self.context_samples.retain(|entry| entry.session != session);
+    }
+
+    /// The budget this device last saw for `model`. Names are compared
+    /// without case, because the server and the sheet name them differently.
+    pub fn model_budget(&self, model: &str) -> Option<u64> {
+        let model = model.trim().to_ascii_lowercase();
+        if model.is_empty() {
+            return None;
+        }
+        self.model_budgets
+            .iter()
+            .find(|entry| entry.model == model)
+            .map(|entry| entry.budget)
+    }
+
+    pub fn remember_model_budget(&mut self, model: &str, budget: u64) {
+        let model = model.trim().to_ascii_lowercase();
+        if model.is_empty() || budget == 0 {
+            return;
+        }
+        self.model_budgets.retain(|entry| entry.model != model);
+        self.model_budgets.insert(0, ModelBudget { model, budget });
+        self.model_budgets.truncate(MODEL_BUDGETS);
     }
 }
 
@@ -471,6 +509,28 @@ mod tests {
         assert_eq!(prefs.context_sample("a"), None);
         assert_eq!(prefs.context_sample("b"), Some(second));
         // The stored shape survives a round trip through the file format.
+        let text = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<Prefs>(&text).unwrap(), prefs);
+    }
+
+    #[test]
+    fn context_model_budgets_stay_one_per_model() {
+        let mut prefs = Prefs::default();
+        assert_eq!(prefs.model_budget("claude-opus-5-6"), None);
+        prefs.remember_model_budget("claude-opus-5-6", 1_000_000);
+        prefs.remember_model_budget("gpt-5.6-pro", 400_000);
+        assert_eq!(prefs.model_budget("claude-opus-5-6"), Some(1_000_000));
+        assert_eq!(prefs.model_budget(" Claude-Opus-5-6 "), Some(1_000_000));
+        assert_eq!(prefs.model_budget("gpt-5.6-pro"), Some(400_000));
+        // A newer budget replaces the old one and moves to the front.
+        prefs.remember_model_budget("claude-opus-5-6", 2_000_000);
+        assert_eq!(prefs.model_budget("claude-opus-5-6"), Some(2_000_000));
+        assert_eq!(prefs.model_budgets.len(), 2);
+        assert_eq!(prefs.model_budgets[0].model, "claude-opus-5-6");
+        // An empty name or a zero budget is never stored.
+        prefs.remember_model_budget("  ", 100);
+        prefs.remember_model_budget("glm-5", 0);
+        assert_eq!(prefs.model_budgets.len(), 2);
         let text = serde_json::to_string(&prefs).unwrap();
         assert_eq!(serde_json::from_str::<Prefs>(&text).unwrap(), prefs);
     }

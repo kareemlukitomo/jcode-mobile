@@ -144,6 +144,11 @@ public final class AndroidServices {
         surfaces.setPaused(true);
         closeVideo(); stopObservingSettings(); audioStop();
     }
+    /** Dark status bar icons on a light app theme, white on a dark one. */
+    public void setLightStatusBars(final boolean light) {
+        activity.runOnUiThread(() -> JcodeActivity.setLightStatusBars(activity, light));
+    }
+
     /** Nothing in the app claimed back, so Android leaves the app. */
     public void finishActivity() {
         activity.runOnUiThread(() -> {
