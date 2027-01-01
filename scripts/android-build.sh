@@ -97,6 +97,14 @@ mkdir -p "$STAGE/apk/assets"
 cp "$ROOT/assets/FormLang-LICENSE.txt" "$STAGE/apk/assets/"
 (cd "$STAGE/apk" && zip -q -0 -r "$STAGE/unsigned.apk" classes.dex lib assets)
 "$TOOLS/zipalign" -P 16 -f 4 "$STAGE/unsigned.apk" "$STAGE/aligned.apk"
+if [[ -n "${ANDROID_UNSIGNED:-}" ]]; then
+    # A CI branch build has no release key. Keep the artifact unsigned instead
+    # of signing it with a key that cannot install over the signed preview.
+    cp "$STAGE/aligned.apk" "$APK_OUTPUT"
+    "$TOOLS/zipalign" -c -P 16 4 "$APK_OUTPUT"
+    echo "APK: $APK_OUTPUT ($ABIS, $PROFILE, compile SDK $API, target SDK $TARGET_API, unsigned)"
+    exit 0
+fi
 KEYSTORE="${ANDROID_KEYSTORE:-$HOME/.android/jcode-debug.keystore}"
 if [[ -z "${ANDROID_KEYSTORE:-}" && ! -f "$KEYSTORE" ]]; then
     mkdir -p "$(dirname "$KEYSTORE")"

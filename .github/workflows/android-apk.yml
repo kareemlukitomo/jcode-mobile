@@ -1,8 +1,19 @@
 name: Android APK
 on:
   workflow_dispatch:
-  push:
+  pull_request:
     branches: [main]
+    paths:
+      - '.github/workflows/android-apk.yml'
+      - 'android/**'
+      - 'src/**'
+      - 'scripts/android-*'
+      - 'crates/**'
+      - 'assets/**'
+      - 'build.rs'
+      - 'Cargo.*'
+  push:
+    branches: [main, qr-pairing]
     paths:
       - '.github/workflows/android-apk.yml'
       - 'android/**'
@@ -21,7 +32,8 @@ concurrency:
 
 jobs:
   gateway-tests:
-    if: github.repository == 'kareemlukitomo/jcode-mobile' && github.ref == 'refs/heads/main'
+    # Tests use local fixtures and need no secrets, so every branch runs them.
+    if: github.repository == 'kareemlukitomo/jcode-mobile'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -50,7 +62,7 @@ jobs:
           cargo +stable test --locked -p jcode-mobile-core --lib slash_command_
 
   build:
-    if: github.repository == 'kareemlukitomo/jcode-mobile' && github.ref == 'refs/heads/main'
+    if: github.repository == 'kareemlukitomo/jcode-mobile'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -112,6 +124,7 @@ jobs:
             mobile/target/aarch64-linux-android/release
           key: arm64-r27d-v1-${{ hashFiles('mobile/Cargo.lock') }}
       - name: Restore the stable signing keystore
+        if: github.ref == 'refs/heads/main'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -120,6 +133,7 @@ jobs:
           (umask 077; printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jcode-mobile-release.keystore")
           test -s "$RUNNER_TEMP/jcode-mobile-release.keystore"
       - name: Build and verify a signed ARM64 test APK
+        if: github.ref == 'refs/heads/main'
         working-directory: mobile
         env:
           ANDROID_KEYSTORE: ${{ runner.temp }}/jcode-mobile-release.keystore
@@ -149,6 +163,27 @@ jobs:
           unzip -tq JcodeMobile-arm64-v8a.apk
           test "$(unzip -Z1 JcodeMobile-arm64-v8a.apk | grep '^lib/.*\.so$')" = 'lib/arm64-v8a/libjcode_mobile.so'
           sha256sum JcodeMobile-arm64-v8a.apk | tee SHA256SUMS
+      - name: Build and verify an unsigned ARM64 test APK
+        if: github.ref != 'refs/heads/main'
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          export ANDROID_APK_OUTPUT="$PWD/dist/JcodeMobile-arm64-v8a.apk"
+          export JCODE_ANDROID_BUILD="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.${GITHUB_SHA:0:8}"
+          # A branch build has no release key. Never sign it with another key
+          # that the phone would refuse to install over the signed preview.
+          ANDROID_UNSIGNED=1 bash scripts/android-build.sh
+          test "$(unzip -Z1 "$ANDROID_APK_OUTPUT" | grep -c '^META-INF/.*\.\(RSA\|EC\|DSA\)$' || true)" = 0
+          cd dist
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging JcodeMobile-arm64-v8a.apk > "$RUNNER_TEMP/badging"
+          grep -F "package: name='org.jcode.mobile'" "$RUNNER_TEMP/badging"
+          grep -F "versionCode='$(( GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT ))'" "$RUNNER_TEMP/badging"
+          grep -F "versionName='0.1.0-preview.$JCODE_ANDROID_BUILD'" "$RUNNER_TEMP/badging"
+          grep -F "launchable-activity: name='org.jcode.mobile.JcodeActivity'" "$RUNNER_TEMP/badging"
+          unzip -tq JcodeMobile-arm64-v8a.apk
+          test "$(unzip -Z1 JcodeMobile-arm64-v8a.apk | grep '^lib/.*\.so$')" = 'lib/arm64-v8a/libjcode_mobile.so'
+          sha256sum JcodeMobile-arm64-v8a.apk | tee SHA256SUMS
       - name: Cache compiled dependencies for the next iteration
         if: always() && steps.native-cache.outcome == 'success' && steps.native-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -170,6 +205,7 @@ jobs:
 
   publish:
     needs: [build, gateway-tests]
+    if: github.repository == 'kareemlukitomo/jcode-mobile' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
