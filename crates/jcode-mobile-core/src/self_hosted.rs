@@ -777,15 +777,17 @@ fn connect_inner(
                         return;
                     }
                 };
+                // A dead socket accepts writes into the kernel buffer without
+                // an error. Only a ping that goes unanswered proves it is dead.
+                // Register before ready, so a wake probe cannot miss the link.
+                let probe = Arc::new(tokio::sync::Notify::new());
+                let link = register_link(probe.clone());
                 if ready_tx.send(Ok(())).is_err() {
+                    forget_link(link);
                     return;
                 }
                 use futures::StreamExt;
                 let (mut sink, mut stream) = ws.split();
-                // A dead socket accepts writes into the kernel buffer without
-                // an error. Only a ping that goes unanswered proves it is dead.
-                let probe = Arc::new(tokio::sync::Notify::new());
-                let link = register_link(probe.clone());
                 let mut last_rx = tokio::time::Instant::now();
                 let mut deadline: Option<tokio::time::Instant> = None;
                 let mut next_ping = tokio::time::Instant::now() + live.every;
