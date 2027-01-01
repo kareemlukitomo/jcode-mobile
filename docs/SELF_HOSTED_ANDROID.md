@@ -117,7 +117,7 @@ A route that needs a browser, such as a `chatgpt-web` route, cannot serve a sess
 
 ## Emoji
 
-The text font carries no emoji glyphs. The app bundles Noto Emoji (SIL Open Font License, same as the text font) and names it as the fallback family of the root style, so an emoji such as ⏳ or 😀 draws as a glyph instead of an empty box. The fallback is monochrome, so it takes the text color.
+The text font carries no emoji glyphs. The app bundles Noto Emoji (SIL Open Font License, same as the text font) and names it as the fallback family of the root style, so an emoji such as ⏳ or 😀 draws as a glyph instead of an empty box. The fallback is monochrome, so it takes the text color. GPUI drops every font without the letter `m`, so the bundled copy maps `m` to its blank glyph. Add the same entry when you update the font.
 
 ## Known reporting
 

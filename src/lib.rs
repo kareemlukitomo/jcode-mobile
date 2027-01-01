@@ -58,6 +58,9 @@ fn load_fonts(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf")),
         // Monochrome emoji. The text font has no emoji glyphs, so the root
         // style names this family as the fallback.
+        // GPUI drops every font without an `m`, so our copy maps `m` to its
+        // blank. The text font always covers `m`, so that blank never draws.
+        // A new copy of the font needs the same entry.
         Cow::Borrowed(include_bytes!("../assets/fonts/NotoEmoji.ttf")),
     ];
     cx.text_system()
