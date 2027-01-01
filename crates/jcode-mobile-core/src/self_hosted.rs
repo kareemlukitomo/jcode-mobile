@@ -8,7 +8,9 @@ use jcode_sdk::{Error as SdkError, ErrorKind, Transport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream,
@@ -287,23 +289,23 @@ fn pair_with(origin: &str, code: &str, allow_plaintext: bool) -> Result<Server, 
 
 /// Android's application installs a Keystore-backed store before loading a
 /// pairing. Implementations must encrypt at rest and must never log the bytes.
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 pub trait AndroidSelfHostedStorage: Send + Sync + 'static {
     fn read(&self) -> io::Result<Option<Vec<u8>>>;
     fn write(&self, bytes: &[u8]) -> io::Result<()>;
     fn clear(&self) -> io::Result<()>;
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 static ANDROID_STORAGE: OnceLock<Arc<dyn AndroidSelfHostedStorage>> = OnceLock::new();
 
 /// Install once during Android bootstrap, before loading a pairing.
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 pub fn install_android_self_hosted_storage(store: Arc<dyn AndroidSelfHostedStorage>) -> bool {
     ANDROID_STORAGE.set(store).is_ok()
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 fn android_storage() -> io::Result<&'static dyn AndroidSelfHostedStorage> {
     ANDROID_STORAGE.get().map(Arc::as_ref).ok_or_else(|| {
         io::Error::new(
@@ -749,9 +751,12 @@ mod tests {
             }
             let text = String::from_utf8_lossy(&request).to_string();
             seen_thread.lock().unwrap().push(text.clone());
-            *auth_thread.lock().unwrap() = text
-                .lines()
-                .find_map(|line| line.to_ascii_lowercase().strip_prefix("authorization:").map(str::trim).map(str::to_owned));
+            *auth_thread.lock().unwrap() = text.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("authorization")
+                    .then(|| value.trim().to_owned())
+            });
             let _ = stream.write_all(
                 format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
             );
