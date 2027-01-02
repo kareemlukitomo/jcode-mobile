@@ -26,6 +26,33 @@ Android NDK is installed locally and is unavailable to hosted workers. Both ELF
 LOAD segment alignment and uncompressed APK library alignment are checked for
 16 KiB support. The script verifies the shared app's NativeActivity export.
 
+## Launcher icon
+
+The launcher icon is the official jcode app icon. The source art is
+`ios-res/Icons.xcassets/AppIcon.appiconset/AppIcon.png`, the 1024 px iOS app
+icon committed by the upstream jcode maintainer. Android uses the same donut,
+background and proportions, so the app looks the same on both platforms.
+
+`scripts/android-icon.py` scales and places that art. It never redraws the
+mark. Run it after the art changes, and commit the result:
+
+```sh
+python3 scripts/android-icon.py --preview docs/android-launcher-icon-preview.png
+```
+
+The script writes the adaptive icon layers for API 26 and later, the legacy
+mipmap sizes for API 25 and earlier, and the monochrome layer for themed icons.
+The 108 dp foreground holds the art at 72 dp, so the donut stays inside the
+66 dp safe zone of the 72 dp visible area. The monochrome layer is the alpha of
+the same art, lifted with a gamma curve so that the ring stays visible at
+48 px. The background colour is the background of the art, `#0C0C0C`.
+
+The preview sheet shows the circle, squircle and square masks, the themed
+icon, and the legacy 48 px icons. `AndroidManifest.xml` sets `android:icon`
+and `android:roundIcon`. The Android 12 and later splash screen uses the same
+launcher icon. The notification small icons are still the Android system
+drawables in `AndroidServices.java` and `TurnKeepAliveService.java`.
+
 ## Debug-only shared demo
 
 For an already installed debug APK, the acceptance owner can launch the existing
