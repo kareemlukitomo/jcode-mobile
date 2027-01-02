@@ -311,18 +311,21 @@ impl MobileApp {
                 self.bar_confirm = true;
             }
             Action::CopySession => {
+                // Copy the full server session name: `jcode --resume` accepts
+                // it. The bar shows only the short label.
                 let name = self
                     .session
-                    .session_title
+                    .session_id
                     .as_deref()
-                    .map(str::trim)
-                    .filter(|title| !title.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| self.session.session_id.as_deref().map(bar::session_label));
-                if let Some(name) = name {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(name));
-                    haptics::play(Haptic::Success);
-                    self.toast("Session name copied");
+                    .and_then(bar::session_copy_name)
+                    .map(str::to_owned);
+                match name {
+                    Some(name) => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(name));
+                        haptics::play(Haptic::Success);
+                        self.toast("Full session name copied");
+                    }
+                    None => self.toast("No session name yet"),
                 }
             }
             Action::Git => {

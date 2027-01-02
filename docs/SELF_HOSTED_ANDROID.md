@@ -101,7 +101,7 @@ The version comes from `GET /health` and the app reads it on each connect and on
 
 The bar sits inside the composer insets, so its rows line up with the editor and never run past the right margin. Each row is one text line in a 22 point band. Both rows together take 44 points, and the cells reach 6 points beyond their band as a touch area with no layout height: row 1 up toward the composer edge and row 2 down toward the screen edge.
 
-A tap on the model or the effort opens the model sheet, a tap on a limit sends `/usage`, a tap on the folder opens the folder sheet, a tap on the session copies the shown name and a tap on the Git state opens the changes sheet.
+A tap on the model or the effort opens the model sheet, a tap on a limit sends `/usage`, a tap on the folder opens the folder sheet, a tap on the session copies the full session name and a tap on the Git state opens the changes sheet.
 
 A limit reads in the plain text colour under 75% used, in amber from 75% and in red from 90%. The context cell follows the same thresholds. The model keeps the pink of the old composer line. On a light theme the amber and the red are the darker shades, because the theme warning colour reads grey on paper. The app also tells Android to draw dark status bar icons on a light theme.
 
@@ -153,7 +153,7 @@ Run these checks on the signed preview build with a live gateway. Report the bui
 24. Tap a limit in row 1. Make sure that the usage report appears in the transcript with one line per account.
 25. Tap the model and then the effort. Make sure that the model sheet opens from both taps.
 26. Tap the folder in row 2. Make sure that the folder sheet opens for the same session.
-27. Tap the session name in row 2. Make sure that the toast reads "Session name copied" and that the pasted text is the shown name.
+27. Tap the session name in row 2. Make sure that the toast reads "Full session name copied" and that the pasted text is the full session name, such as `session_owl_1798877996916_75f573cb3dc76dda`, while the bar keeps the short label.
 28. Change one file, add one staged file and add one untracked file, then end a turn. Make sure that the Git cell reads branch, `+1`, `~1` and `?1` and that it stays until the next answer without a timer.
 29. Tap the Git cell. Make sure that the changes sheet opens for the same session.
 30. Make sure that a limit below 75% is plain, a limit from 75% is amber and a limit from 90% is red. Do the same for the context cell.

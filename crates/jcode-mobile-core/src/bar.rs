@@ -28,7 +28,7 @@ pub enum Action {
     Folder,
     /// Ask for the compact confirmation.
     Compact,
-    /// Copy the shown session name.
+    /// Copy the full session name.
     CopySession,
     /// Open the Git changes sheet.
     Git,
@@ -126,6 +126,22 @@ pub fn session_label(id: &str) -> String {
         }
     }
     id.chars().take(8).collect()
+}
+
+/// The text a tap on the session cell copies: the full session name that
+/// `jcode --resume` accepts, for example
+/// `session_owl_1798877996916_75f573cb3dc76dda`. A session id can carry a host
+/// or tenant prefix before `::`, so only the real session name comes out. No
+/// id means no copy.
+pub fn session_copy_name(id: &str) -> Option<&str> {
+    let mut fallback = None;
+    for part in id.split("::").map(str::trim).filter(|part| !part.is_empty()) {
+        if part.starts_with("session_") {
+            return Some(part);
+        }
+        fallback = Some(part);
+    }
+    fallback
 }
 
 /// `ctx 4%` when the budget is known, else `ctx 13k`. An unknown use hides it.
@@ -407,6 +423,19 @@ mod tests {
         assert_eq!(session_label("session_mouse_1_2"), "Mouse");
         assert_eq!(session_label("plain-id-1234"), "plain-id");
         assert_eq!(session_label("session__1_2"), "session_");
+    }
+
+    #[test]
+    fn bar_copy_keeps_the_full_session_name() {
+        let id = "session_owl_1798877996916_75f573cb3dc76dda";
+        assert_eq!(session_copy_name(id), Some(id));
+        assert_eq!(session_copy_name(&format!("kareem-laptop::{id}")), Some(id));
+        assert_eq!(session_copy_name("plain-id-1234"), Some("plain-id-1234"));
+        assert_eq!(session_copy_name(""), None);
+        assert_eq!(session_copy_name("  "), None);
+        let short = session_label(id);
+        assert_eq!(short, "Owl", "the bar still shows the short label");
+        assert_ne!(session_copy_name(id), Some(short.as_str()));
     }
 
     #[test]
