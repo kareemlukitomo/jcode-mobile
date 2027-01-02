@@ -1814,14 +1814,16 @@ mod tests {
                         break;
                     }
                 }
-                // The next dial is refused before the WebSocket upgrade.
-                let (mut socket, _) = listener.accept().await.unwrap();
+                // Each later dial is refused before the WebSocket upgrade.
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                let mut head = vec![0u8; 1024];
-                let _ = socket.read(&mut head).await;
-                let _ = socket
-                    .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    .await;
+                for _ in 0..=REJECTION_RETRIES {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut head = vec![0u8; 1024];
+                    let _ = socket.read(&mut head).await;
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
             });
         });
         let addr = addr_rx.recv().unwrap();
