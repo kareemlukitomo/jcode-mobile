@@ -20,6 +20,9 @@ use url::Url;
 const INVALID_URL: &str = "Enter an HTTPS server address, for example https://jcode.example";
 const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// A rejection ends the connection for good, so ask again before it counts.
+const REJECTION_RETRIES: usize = 2;
+const REJECTION_RETRY_DELAY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 const MAX_TEXT: usize = 200;
 
 /// Ping cadence and dead link thresholds for the WebSocket transport.
@@ -795,6 +798,20 @@ async fn dial(url: Url, token: &str, host: &str) -> jcode_sdk::Result<Ws> {
     .map_err(|error| classify_connect_error(error, host))
 }
 
+/// Dial, and repeat a rejected attempt. A server that rewrites its device list
+/// at that moment can reject a valid pairing once.
+async fn dial_confirmed(url: Url, token: &str, host: &str) -> jcode_sdk::Result<Ws> {
+    for _ in 0..REJECTION_RETRIES {
+        match dial(url.clone(), token, host).await {
+            Err(error) if error.kind == ErrorKind::CloudAuth => {
+                tokio::time::sleep(REJECTION_RETRY_DELAY).await;
+            }
+            result => return result,
+        }
+    }
+    dial(url, token, host).await
+}
+
 struct WsTransport {
     frames: tokio::sync::mpsc::UnboundedSender<String>,
     incoming: std::sync::mpsc::Receiver<Vec<u8>>,
@@ -914,7 +931,7 @@ fn connect_inner(
                 }
             };
             runtime.block_on(async move {
-                let ws = match tokio::time::timeout(CONNECT_TIMEOUT, dial(url, &token, &thread_host))
+                let ws = match tokio::time::timeout(CONNECT_TIMEOUT, dial_confirmed(url, &token, &thread_host))
                     .await
                 {
                     Ok(Ok(ws)) => ws,
@@ -1136,7 +1153,8 @@ mod tests {
     }
 
     /// An HTTP server that rejects the upgrade with a fixed status.
-    fn spawn_reject(status: u16) -> Fixture {
+    /// Answers one upgrade for each status, in order.
+    fn spawn_reject(statuses: &'static [u16]) -> Fixture {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let auth: Arc<Mutex<Option<String>>> = Arc::default();
@@ -1144,27 +1162,29 @@ mod tests {
         let thread = std::thread::spawn(move || {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             addr_tx.send(listener.local_addr().unwrap()).unwrap();
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            let mut byte = [0u8; 1];
-            while let Ok(1) = stream.read(&mut byte) {
-                request.push(byte[0]);
-                if request.ends_with(b"\r\n\r\n") {
-                    break;
+            for status in statuses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while let Ok(1) = stream.read(&mut byte) {
+                    request.push(byte[0]);
+                    if request.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
                 }
+                let text = String::from_utf8_lossy(&request).to_string();
+                seen_thread.lock().unwrap().push(text.clone());
+                *auth_thread.lock().unwrap() = text.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("authorization")
+                        .then(|| value.trim().to_owned())
+                });
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+                );
+                let _ = stream.flush();
             }
-            let text = String::from_utf8_lossy(&request).to_string();
-            seen_thread.lock().unwrap().push(text.clone());
-            *auth_thread.lock().unwrap() = text.lines().find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.trim()
-                    .eq_ignore_ascii_case("authorization")
-                    .then(|| value.trim().to_owned())
-            });
-            let _ = stream.write_all(
-                format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
-            );
-            let _ = stream.flush();
         });
         Fixture { addr: addr_rx.recv().unwrap(), seen, auth, thread: Some(thread) }
     }
@@ -1265,7 +1285,7 @@ mod tests {
 
     #[test]
     fn rejected_pairing_names_a_revoked_device() {
-        let fixture = spawn_reject(401);
+        let fixture = spawn_reject(&[401, 401, 401]);
         let server = server_with(&fixture.origin(), "old-token", "/srv");
         let error = connect(&server).err().expect("401 is an error");
         assert_eq!(error.kind, ErrorKind::CloudAuth);
@@ -1277,8 +1297,19 @@ mod tests {
     }
 
     #[test]
+    fn one_rejection_does_not_end_the_pairing() {
+        // The second answer decides, so the app did ask again.
+        let fixture = spawn_reject(&[401, 404]);
+        let server = server_with(&fixture.origin(), "tok", "/srv");
+        let error = connect(&server).err().expect("404 is an error");
+        assert_eq!(error.kind, ErrorKind::StartupFailed);
+        assert_eq!(fixture.seen.lock().unwrap().len(), 2);
+        fixture.join();
+    }
+
+    #[test]
     fn missing_api_endpoint_is_not_an_authentication_problem() {
-        let fixture = spawn_reject(404);
+        let fixture = spawn_reject(&[404]);
         let server = server_with(&fixture.origin(), "tok", "/srv");
         let error = connect(&server).err().expect("404 is an error");
         assert_eq!(error.kind, ErrorKind::StartupFailed);
